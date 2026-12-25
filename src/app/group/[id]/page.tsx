@@ -64,12 +64,7 @@ interface GroupPayload {
     veg_type: string;
     quantity: number;
   }[];
-  participant_splits: {
-    contributor_name: string;
-    subtotal_amount: number;
-    payable_share: number;
-  }[];
-  total_amount: number;
+  subtotal_amount: number;
 }
 
 export default function GroupOrderPage() {
@@ -375,7 +370,7 @@ export default function GroupOrderPage() {
                 <span>Group Bag</span>
               </div>
               <span className="text-xs font-semibold text-slate-700">
-                Payable: ₹{data.total_amount}
+                Items Total: ₹{data.subtotal_amount}
               </span>
             </div>
 
@@ -406,23 +401,6 @@ export default function GroupOrderPage() {
                     <span className="font-semibold text-slate-800">
                       ₹{item.unit_price * item.quantity}
                     </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {data.participant_splits.length > 0 && (
-              <div className="border-t border-slate-200 pt-3 space-y-1.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                  Automatic Bill Split
-                </div>
-                {data.participant_splits.map((s) => (
-                  <div
-                    key={s.contributor_name}
-                    className="flex items-center justify-between text-xs text-slate-700"
-                  >
-                    <span>{s.contributor_name}</span>
-                    <span className="font-semibold">₹{s.payable_share}</span>
                   </div>
                 ))}
               </div>

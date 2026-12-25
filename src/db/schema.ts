@@ -290,3 +290,30 @@ export const chatMessages = pgTable(
   },
   (table) => [index("chat_messages_conv_idx").on(table.conversationId)]
 );
+
+export interface SplitShareItem {
+  id: string;
+  name: string;
+  amount: number;
+  paid: boolean;
+  paidAt: string | null;
+}
+
+export const splitLinks = pgTable("split_links", {
+  id: text("id").primaryKey(),
+  creatorUserId: text("creator_user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  creatorName: text("creator_name").notNull(),
+  orderId: text("order_id").notNull(),
+  restaurantName: text("restaurant_name").notNull(),
+  itemsSummary: jsonb("items_summary")
+    .$type<{ name: string; quantity: number; unit_price: number }[]>()
+    .notNull()
+    .default([]),
+  totalAmount: integer("total_amount").notNull(),
+  shares: jsonb("shares").$type<SplitShareItem[]>().notNull().default([]),
+  shareToken: text("share_token").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});

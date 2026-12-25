@@ -14,6 +14,7 @@ import {
   Copy,
   Check,
   RotateCcw,
+  Share2,
 } from "lucide-react";
 import { LiveOrderCard } from "./LiveOrderCard";
 
@@ -78,6 +79,48 @@ export function CartSidebar({
   const [groupSharePath, setGroupSharePath] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string | null>(null);
   const [copiedGroup, setCopiedGroup] = useState(false);
+  const [splitOrderId, setSplitOrderId] = useState<string | null>(null);
+  const [splitFriendNames, setSplitFriendNames] = useState("");
+  const [splitCustomAmount, setSplitCustomAmount] = useState("");
+  const [splitSharePaths, setSplitSharePaths] = useState<Record<string, string>>({});
+  const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
+
+  async function createSplitPayLink(orderId: string) {
+    const names = splitFriendNames
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      setNotice("Enter at least one friend's name to create a payment link.");
+      return;
+    }
+    const customAmt = Number(splitCustomAmount);
+    const friends = names.map((name) => ({
+      name,
+      ...(names.length === 1 && customAmt > 0 ? { amount: Math.round(customAmt) } : {}),
+    }));
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/split-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: orderId, friends, include_host: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "Could not create split payment link.");
+        return;
+      }
+      setSplitSharePaths((prev) => ({ ...prev, [orderId]: data.share_path }));
+      setSplitOrderId(null);
+      setSplitFriendNames("");
+      setSplitCustomAmount("");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function startGroupOrder() {
     setBusy(true);
@@ -435,7 +478,7 @@ export function CartSidebar({
                 <div className="space-y-2 border-t border-slate-200 pt-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Preview ready ({previewConfId.slice(0, 14)}…)</span>
+                    <span>Order summary verified — ready to place</span>
                   </div>
 
                   {cart.requires_high_value_confirm && (
@@ -607,7 +650,7 @@ export function CartSidebar({
                           .join(", ")}
                       </div>
                     )}
-                    <div className="flex items-center gap-3 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
                       <button
                         type="button"
                         disabled={busy}
@@ -617,6 +660,23 @@ export function CartSidebar({
                         <RotateCcw className="h-3 w-3" />
                         Reorder
                       </button>
+                      {order.status !== "CANCELLED" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setSplitOrderId(
+                              splitOrderId === order.order_id
+                                ? null
+                                : order.order_id
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:underline"
+                        >
+                          <Share2 className="h-3 w-3" />
+                          Send Pay Link
+                        </button>
+                      )}
                       {canCancel && (
                         <button
                           type="button"
@@ -628,6 +688,59 @@ export function CartSidebar({
                         </button>
                       )}
                     </div>
+
+                    {splitOrderId === order.order_id && (
+                      <div className="mt-2 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <input
+                          type="text"
+                          value={splitFriendNames}
+                          onChange={(e) => setSplitFriendNames(e.target.value)}
+                          placeholder="Friend name(s), e.g. Rohan"
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={splitCustomAmount}
+                          onChange={(e) => setSplitCustomAmount(e.target.value)}
+                          placeholder="Optional friend ₹ share (blank = equal split)"
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => createSplitPayLink(order.order_id)}
+                          className="w-full rounded bg-slate-900 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                        >
+                          Create Payment Link
+                        </button>
+                      </div>
+                    )}
+
+                    {splitSharePaths[order.order_id] && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1">
+                        <a
+                          href={splitSharePaths[order.order_id]}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="truncate font-mono text-[10px] text-emerald-800 hover:underline"
+                        >
+                          {splitSharePaths[order.order_id]}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const full = `${window.location.origin}${splitSharePaths[order.order_id]}`;
+                            navigator.clipboard.writeText(full);
+                            setCopiedSplitId(order.order_id);
+                            setTimeout(() => setCopiedSplitId(null), 2000);
+                          }}
+                          className="shrink-0 text-[10px] font-semibold text-emerald-700"
+                        >
+                          {copiedSplitId === order.order_id ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
