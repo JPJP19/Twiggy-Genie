@@ -4,8 +4,9 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { createBearerToken } from "@/lib/auth";
-import { normalizeCity } from "@/lib/geo";
-import { normalizeAllergen, normalizeDiet } from "@/lib/guardrails";
+import { geocodeAddress, normalizeCity } from "@/lib/geo";
+import { normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const evalTokenSchema = z.object({
   diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).default("veg"),
@@ -17,6 +18,15 @@ const evalTokenSchema = z.object({
 });
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`eval_token:${ip}`, 120, 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Evaluation token quota exceeded. Retry shortly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
+
   try {
     const body = await req.json();
     const parsed = evalTokenSchema.safeParse(body);
@@ -29,28 +39,31 @@ export async function POST(req: Request) {
 
     const db = getDb();
     const cityInfo = normalizeCity(parsed.data.city);
+    const address = parsed.data.address?.trim() || cityInfo.defaultAddress;
+    const coords = geocodeAddress(cityInfo.city, address);
     const userId = `eval_${crypto.randomUUID()}`;
     const diet = normalizeDiet(parsed.data.diet);
-    const allergens = [
-      ...new Set(parsed.data.allergens.map(normalizeAllergen)),
-    ];
+    const allergens = normalizeAllergenList(parsed.data.allergens);
 
     await db.insert(users).values({
       id: userId,
       email: null,
       passwordHash: null,
       name: parsed.data.name?.trim() || `Eval User (${cityInfo.city})`,
-      address: parsed.data.address?.trim() || cityInfo.defaultAddress,
+      address,
       city: cityInfo.city,
-      lat: cityInfo.lat,
-      lng: cityInfo.lng,
+      lat: coords.lat,
+      lng: coords.lng,
       diet,
       allergens,
       budget: parsed.data.budget,
       isEval: true,
     });
 
-    const token = await createBearerToken(userId, "eval");
+    const token = await createBearerToken(userId, "eval", {
+      ttlHours: 24,
+      scopes: ["mcp:read", "mcp:write"],
+    });
 
     return NextResponse.json({
       token,

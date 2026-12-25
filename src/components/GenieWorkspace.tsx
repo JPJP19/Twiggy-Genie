@@ -20,6 +20,7 @@ import {
   MessageSquarePlus,
   History,
   Trash2,
+  Camera,
 } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 import {
@@ -44,6 +45,11 @@ const EMPTY_CART: CartData = {
   restaurant: null,
   items: [],
   item_count: 0,
+  subtotal_amount: 0,
+  delivery_fee: 0,
+  platform_fee: 0,
+  gst_amount: 0,
+  discount_amount: 0,
   total_amount: 0,
   eta_minutes: 0,
   user_budget: 500,
@@ -82,6 +88,8 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const [language, setLanguage] = useState<LanguagePreference>("english");
   const [listening, setListening] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const mealSuggestion = getTimeOfDaySuggestion();
@@ -213,6 +221,57 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         setActiveConvId(null);
         setMessages([]);
       }
+    }
+  }
+
+  async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      for (let i = 0; i < bytes.byteLength; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const imageBase64 = btoa(binary);
+      const mimeType =
+        file.type === "image/png" || file.type === "image/webp"
+          ? file.type
+          : "image/jpeg";
+
+      const res = await fetch("/api/chat/photo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64, mimeType }),
+      });
+      const data = await res.json();
+      if (!res.ok) return;
+
+      const userMsg: Message = {
+        id: `photo_u_${Date.now()}`,
+        role: "user",
+        content: `[Uploaded photo: ${file.name}]`,
+      };
+      const assistantMsg: Message = {
+        id: `photo_a_${Date.now()}`,
+        role: "assistant",
+        content: `${data.detected?.summary || "Found matching dishes from your photo:"} Select any safe dish below to add to your cart.`,
+        toolInvocations: [
+          {
+            state: "result",
+            toolCallId: `photo_call_${Date.now()}`,
+            toolName: "search_restaurants",
+            args: { query: data.detected?.dish_keywords?.[0] },
+            result: data.search_result,
+          },
+        ],
+      };
+      setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    } finally {
+      setPhotoBusy(false);
     }
   }
 
@@ -419,6 +478,28 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         </div>
       </header>
 
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-[11px] text-slate-600">
+        <span className="font-semibold text-slate-700">Intent Constraints:</span>
+        <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+          Diet: <strong>{user.diet}</strong>
+        </span>
+        <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+          Allergens:{" "}
+          <strong>
+            {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
+          </strong>
+        </span>
+        <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+          Budget: <strong>₹{user.budget}</strong>
+        </span>
+        <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+          City: <strong>{user.city}</strong>
+        </span>
+        <span className="rounded bg-emerald-50 px-2 py-0.5 border border-emerald-200 text-emerald-700 font-medium">
+          Pre/Post Hooks + ₹2,000 Gate Active
+        </span>
+      </div>
+
       <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12">
         <main className="flex min-h-0 flex-col lg:col-span-8">
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -561,6 +642,22 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
             className="border-t border-slate-200 bg-white p-3"
           >
             <div className="flex items-center gap-2">
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handlePhotoUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={photoBusy || isLoading}
+                onClick={() => photoInputRef.current?.click()}
+                title="Photo-to-Cart: upload dish or menu photo"
+                className="rounded-xl border border-slate-300 bg-white p-2.5 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Camera className="h-4 w-4" />
+              </button>
               <button
                 type="button"
                 onClick={toggleVoiceInput}

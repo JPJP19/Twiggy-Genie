@@ -5,7 +5,7 @@ import {
   type JSONValue,
   type Message,
 } from "ai";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { chatMessages, conversations } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
@@ -18,6 +18,7 @@ import {
 } from "@/lib/genie-langgraph";
 import { buildGenieSystemPrompt } from "@/lib/genie-prompt";
 import type { LanguagePreference } from "@/lib/languages";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,6 +53,21 @@ export async function POST(req: Request) {
     });
   }
 
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`chat:${user.id}:${ip}`, 40, 60 * 1000);
+  if (!rl.allowed) {
+    return new Response(
+      JSON.stringify({ error: "Rate limit exceeded. Please wait briefly." }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": String(rl.retryAfterSeconds),
+        },
+      }
+    );
+  }
+
   const apiKey =
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -70,7 +86,14 @@ export async function POST(req: Request) {
     language?: LanguagePreference;
     conversationId?: string | null;
   };
-  const messages = body.messages ?? [];
+  const clientMessages = (body.messages ?? []).slice(-30);
+  if (clientMessages.some((m) => (m.content?.length ?? 0) > 4000)) {
+    return new Response(
+      JSON.stringify({ error: "Message exceeds maximum length (4000 chars)." }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
   const languagePref: LanguagePreference =
     body.language === "regional" || body.language === "hinglish"
       ? body.language
@@ -78,26 +101,56 @@ export async function POST(req: Request) {
 
   const db = getDb();
   let convId = body.conversationId?.trim() || "";
+  let hadExistingConv = false;
+
   if (convId) {
     const [existing] = await db
       .select()
       .from(conversations)
       .where(and(eq(conversations.id, convId), eq(conversations.userId, user.id)))
       .limit(1);
-    if (!existing) {
+    if (existing) {
+      hadExistingConv = true;
+    } else {
       convId = "";
     }
   }
 
-  const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+  const lastUserMsg = [...clientMessages]
+    .reverse()
+    .find((m) => m.role === "user");
+  if (!lastUserMsg || !lastUserMsg.content?.trim()) {
+    return new Response(
+      JSON.stringify({ error: "A user message is required." }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  // Load server-authoritative history before appending the new user message.
+  let authoritativeHistory: ChatHistoryMessage[] = [];
+  if (hadExistingConv) {
+    const stored = await db
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.conversationId, convId))
+      .orderBy(asc(chatMessages.createdAt));
+
+    authoritativeHistory = stored.map((m) => ({
+      role: m.role,
+      content: m.content,
+      toolInvocations:
+        (m.toolInvocations as ChatHistoryMessage["toolInvocations"]) ?? [],
+    }));
+  }
+
   if (!convId) {
     convId = `conv_${crypto.randomUUID()}`;
     await db.insert(conversations).values({
       id: convId,
       userId: user.id,
-      title: lastUserMsg?.content?.trim().slice(0, 60) || "New Chat",
+      title: lastUserMsg.content.trim().slice(0, 60) || "New Chat",
     });
-  } else if (lastUserMsg?.content) {
+  } else {
     const [convRow] = await db
       .select()
       .from(conversations)
@@ -114,19 +167,22 @@ export async function POST(req: Request) {
       .where(eq(conversations.id, convId));
   }
 
-  if (lastUserMsg) {
-    const userMsgId = lastUserMsg.id || `msg_${crypto.randomUUID()}`;
-    await db
-      .insert(chatMessages)
-      .values({
-        id: userMsgId,
-        conversationId: convId,
-        role: "user",
-        content: lastUserMsg.content || "",
-        toolInvocations: [],
-      })
-      .onConflictDoNothing();
-  }
+  const userMsgId = lastUserMsg.id || `msg_${crypto.randomUUID()}`;
+  await db
+    .insert(chatMessages)
+    .values({
+      id: userMsgId,
+      conversationId: convId,
+      role: "user",
+      content: lastUserMsg.content,
+      toolInvocations: [],
+    })
+    .onConflictDoNothing();
+
+  const effectiveMessages: ChatHistoryMessage[] = [
+    ...authoritativeHistory,
+    { role: "user", content: lastUserMsg.content },
+  ];
 
   const [cart, memory] = await Promise.all([
     viewCart(user),
@@ -135,7 +191,7 @@ export async function POST(req: Request) {
 
   const systemPrompt = buildGenieSystemPrompt(user, cart, memory, languagePref);
   const graph = createGenieGraph(user, systemPrompt, apiKey, 0.2);
-  const lcMessages = toLangChainMessages(messages);
+  const lcMessages = toLangChainMessages(effectiveMessages);
 
   return createDataStreamResponse({
     execute: async (dataStream) => {

@@ -22,12 +22,14 @@ import { orderPreviews } from "@/db/schema";
 import type { SafeUser } from "./auth";
 import {
   addToCart,
+  approveHighValueQuote,
   cancelOrder,
   CommerceError,
   getMenu,
   placeOrder,
   previewOrder,
   searchRestaurants,
+  suggestSubstitutions,
   trackOrder,
   viewCart,
 } from "./commerce";
@@ -82,6 +84,29 @@ export function createLangGraphTools(user: SafeUser) {
           max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
           open_only: z.boolean().optional().describe("Only include open restaurants"),
           limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
+          offset: z.number().int().min(0).optional().describe("Pagination offset"),
+        }),
+      }
+    ),
+
+    tool(
+      async (args) => {
+        try {
+          return serializeResult(await suggestSubstitutions(user, args));
+        } catch (err) {
+          return serializeError(err);
+        }
+      },
+      {
+        name: "suggest_substitutions",
+        description:
+          "Find safe alternative dishes matching the user's diet, allergens, price range, and prep time when an item is unavailable or conflicts with restrictions.",
+        schema: z.object({
+          dish_id: z.string().optional().describe("Original dish ID if known"),
+          dish_name: z.string().optional().describe("Original dish name requested"),
+          restaurant_id: z.string().optional().describe("Preferred restaurant ID"),
+          max_price: z.number().optional().describe("Maximum price cap in INR"),
+          reason: z.string().optional().describe("Reason for substitution"),
         }),
       }
     ),
@@ -172,6 +197,31 @@ export function createLangGraphTools(user: SafeUser) {
     tool(
       async (args) => {
         try {
+          return serializeResult(
+            await approveHighValueQuote(
+              user,
+              args.confirmation_id,
+              args.expected_total
+            )
+          );
+        } catch (err) {
+          return serializeError(err);
+        }
+      },
+      {
+        name: "approve_high_value_quote",
+        description:
+          "Record server-verified consent for a quote exceeding ₹2,000 ONLY after the user explicitly approves the exact ₹ total.",
+        schema: z.object({
+          confirmation_id: z.string().min(1).describe("Quote confirmation ID from preview_order"),
+          expected_total: z.number().min(1).describe("Exact total_amount in INR approved by the user"),
+        }),
+      }
+    ),
+
+    tool(
+      async (args) => {
+        try {
           return serializeResult(await placeOrder(user, args));
         } catch (err) {
           return serializeError(err);
@@ -180,10 +230,10 @@ export function createLangGraphTools(user: SafeUser) {
       {
         name: "place_order",
         description:
-          "Place an order ONLY after showing preview_order summary and receiving explicit user confirmation. Orders above ₹2,000 require high_value_confirmed=true after a second confirmation.",
+          "Place an order ONLY after showing preview_order summary and receiving explicit user confirmation. Orders above ₹2,000 require calling approve_high_value_quote first.",
         schema: z.object({
           confirmation_id: z.string().min(1).describe("Confirmation ID from preview_order"),
-          high_value_confirmed: z.boolean().optional().describe("Set true only after user confirms an order above ₹2,000"),
+          high_value_confirmed: z.boolean().optional(),
         }),
       }
     ),
@@ -365,14 +415,15 @@ export function createGenieGraph(
   user: SafeUser,
   systemPrompt: string,
   apiKey: string,
-  temperature = 0.2
+  temperature = 0.2,
+  streaming = true
 ) {
   const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const llm = new ChatGoogleGenerativeAI({
     model: modelName,
     apiKey,
     temperature,
-    streaming: true,
+    streaming,
     maxRetries: 2,
   });
 
@@ -461,7 +512,7 @@ export function createGenieGraph(
         if (
           preview &&
           preview.requiresHighValueConfirm &&
-          sanitizedArgs.high_value_confirmed !== true
+          !preview.highValueApprovedAt
         ) {
           blockedMessages.push(
             new ToolMessage({
@@ -470,7 +521,7 @@ export function createGenieGraph(
               content: JSON.stringify({
                 ok: false,
                 error: "PRE_TOOL_HOOK_HIGH_VALUE",
-                message: `Blocked by pre-tool hook: total ₹${preview.totalAmount} exceeds ₹2,000. Ask the user for explicit second confirmation before setting high_value_confirmed=true.`,
+                message: `Blocked by pre-tool hook: total ₹${preview.totalAmount} exceeds ₹2,000 and lacks server-verified consent. Confirm the ₹${preview.totalAmount} total with the user, then call approve_high_value_quote before place_order.`,
               }),
             })
           );

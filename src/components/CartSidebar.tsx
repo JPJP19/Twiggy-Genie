@@ -36,6 +36,11 @@ export interface CartData {
     line_total: number;
   }[];
   item_count: number;
+  subtotal_amount: number;
+  delivery_fee: number;
+  platform_fee: number;
+  gst_amount: number;
+  discount_amount: number;
   total_amount: number;
   eta_minutes: number;
   user_budget: number;
@@ -183,14 +188,31 @@ export function CartSidebar({
     setBusy(true);
     setNotice(null);
     try {
+      if (cart.requires_high_value_confirm) {
+        if (!highValueAck) {
+          setNotice("Please confirm the high-value total above ₹2,000.");
+          return;
+        }
+        const approveRes = await fetch(
+          `/api/orders/preview/${encodeURIComponent(previewConfId)}/approve`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ expected_total: cart.total_amount }),
+          }
+        );
+        if (!approveRes.ok) {
+          const d = await approveRes.json().catch(() => ({}));
+          setNotice(d.message || "Could not record high-value consent.");
+          return;
+        }
+      }
+
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           confirmation_id: previewConfId,
-          high_value_confirmed: cart.requires_high_value_confirm
-            ? highValueAck
-            : undefined,
         }),
       });
       const data = await res.json();
@@ -374,9 +396,29 @@ export function CartSidebar({
               </div>
             )}
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
-              <div className="flex items-center justify-between text-sm font-bold text-slate-900">
-                <span>Total</span>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="space-y-1 text-[11px] text-slate-600">
+                <div className="flex justify-between">
+                  <span>Item subtotal</span>
+                  <span>₹{cart.subtotal_amount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Delivery fee</span>
+                  <span>{cart.delivery_fee === 0 ? "Free" : `₹${cart.delivery_fee}`}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Platform fee + GST (5%)</span>
+                  <span>₹{cart.platform_fee + cart.gst_amount}</span>
+                </div>
+                {cart.discount_amount > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-medium">
+                    <span>Twiggy saver discount</span>
+                    <span>-₹{cart.discount_amount}</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+                <span>Total Payable</span>
                 <span>₹{cart.total_amount}</span>
               </div>
 

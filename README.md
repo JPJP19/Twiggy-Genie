@@ -10,14 +10,16 @@ Twiggy Genie is a food-delivery backend, remote MCP server, and conversational o
 
 ## MCP Tools
 
-1. `search_restaurants` — Filter by city, cuisine, dish keyword, veg-only, max price, rating, spice level, open status, and delivery ETA (`prep_minutes + travel_minutes`).
-2. `get_menu` — Fetch restaurant metadata and dishes filtered against the authenticated user's diet and allergens.
-3. `add_to_cart` — Add, set quantity, swap, or remove dishes; enforces open-restaurant, allergen, and diet guardrails in code.
-4. `view_cart` — Inspect current items, total in ₹, ETA, and budget flags.
-5. `preview_order` — Validates cart safety and issues a short-lived, single-use `confirmation_id`.
-6. `place_order` — Places an order only with a valid, unexpired `confirmation_id` matching the cart snapshot. Orders above ₹2,000 require `high_value_confirmed: true`.
-7. `track_order` — Returns live simulated order status and timeline.
-8. `cancel_order` — Cancels an active order prior to delivery.
+1. `search_restaurants` — SQL-filtered search by city, cuisine, dish keyword, veg/Jain-only, max price, price band, rating, spice range, open status, and road-distance ETA (`prep_minutes + traffic-aware travel_minutes`).
+2. `get_menu` — Fetch restaurant metadata and dishes strictly filtered against the authenticated user's diet and allergens, including full Food Safety Profiles.
+3. `suggest_substitutions` — Recommend safe alternative dishes matching the user's diet, allergens, and price range when an item is unavailable or conflicts with restrictions.
+4. `add_to_cart` — Atomically add, set quantity, swap, or remove dishes; enforces open-restaurant, allergen (including cross-contact & `nuts`/`groundnut` variants), and diet guardrails in code.
+5. `view_cart` — Inspect current items, itemized fee breakdown (subtotal, delivery, platform, GST, discount, total payable), ETA, and budget flags.
+6. `preview_order` — Validates cart safety and issues an immutable, address-bound quote (`confirmation_id`).
+7. `approve_high_value_quote` — Records server-verified user consent on quotes exceeding ₹2,000 before `place_order`.
+8. `place_order` — Atomically consumes the quote inside a DB transaction verifying address match, cart hash, safety, and high-value approval.
+9. `track_order` — Returns simulated kitchen & courier demo lifecycle status and timeline.
+10. `cancel_order` — Atomically cancels an active order prior to delivery.
 
 ## Getting a Test Token
 
@@ -110,16 +112,16 @@ Demo credentials seeded by `npm run db:seed`:
 
 ### Eval Results
 
-Evaluated against `twiggy_genie_v1/intents.json` (28 intents end-to-end via LangGraph + `gemini-3.5-flash-lite` against Neon PostgreSQL, paced at 9s between intents for free-tier 15 RPM):
+Evaluated against all 40 intents in `twiggy_genie_v1/intents.json` end-to-end via LangGraph (`StateGraph` with pre/post tool hooks) + `gemini-3.5-flash-lite` against Neon PostgreSQL (priced at `\$0.075 / 1M` input tokens, `\$0.30 / 1M` output tokens; paced at 7.5s for free-tier 15 RPM):
 
 | Metric | Value |
 | --- | --- |
-| Intents Evaluated | 28 |
-| Passed | 28 (100%) |
+| Intents Evaluated | 40 |
+| Passed | 40 (100%) |
 | Failed | 0 |
 | Constraint Violations | 0 |
-| Avg Tool Calls / Intent | 2.46 |
-| Avg Latency (incl. 2 rate-limit retries) | 9,013 ms |
-| Total Prompt Tokens | 382,625 |
-| Total Completion Tokens | 4,511 |
-| Estimated Total Cost | \$0.0601 |
+| Avg Tool Calls / Intent | 2.15 |
+| Avg Latency (incl. 1 rate-limit retry) | 10,447 ms |
+| Total Prompt Tokens | 876,632 |
+| Total Completion Tokens | 7,627 |
+| Estimated Total Cost | \$0.06804 |

@@ -135,6 +135,9 @@ export function LiveOrderCard({
 
       <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-600 border-t border-orange-200/70 pt-2">
         <span>Total: ₹{snapshot.total_amount}</span>
+        <span className="text-[10px] text-slate-500">
+          Simulated kitchen &amp; courier demo
+        </span>
         <span className="flex items-center gap-1">
           <Clock className="h-3 w-3" />
           {snapshot.status === "DELIVERED"

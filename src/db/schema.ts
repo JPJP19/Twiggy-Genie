@@ -20,6 +20,18 @@ export type OrderStatus =
   | "DELIVERED"
   | "CANCELLED";
 
+export interface QuoteItemSnapshot {
+  dish_id: string;
+  name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+}
+
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
   email: text("email").unique(),
@@ -45,8 +57,13 @@ export const apiTokens = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull().unique(),
     label: text("label").notNull().default("default"),
+    scopes: jsonb("scopes")
+      .$type<string[]>()
+      .notNull()
+      .default(["mcp:read", "mcp:write"]),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     expiresAt: timestamp("expires_at"),
+    revokedAt: timestamp("revoked_at"),
   },
   (table) => [index("api_tokens_user_idx").on(table.userId)]
 );
@@ -84,11 +101,30 @@ export const dishes = pgTable(
     jainFriendly: boolean("jain_friendly").notNull(),
     spiceLevel: integer("spice_level").notNull(),
     allergens: jsonb("allergens").$type<string[]>().notNull().default([]),
+    containsAllergens: jsonb("contains_allergens")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    mayContainAllergens: jsonb("may_contain_allergens")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    ingredientList: jsonb("ingredient_list")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    sharedEquipment: boolean("shared_equipment").notNull().default(false),
+    allergenVerifiedBy: text("allergen_verified_by"),
+    lastVerifiedAt: timestamp("last_verified_at"),
     price: integer("price").notNull(),
     prepMinutes: integer("prep_minutes").notNull(),
     rating: doublePrecision("rating").notNull(),
   },
-  (table) => [index("dishes_restaurant_idx").on(table.restaurantId)]
+  (table) => [
+    index("dishes_restaurant_idx").on(table.restaurantId),
+    index("dishes_price_idx").on(table.price),
+    index("dishes_veg_type_idx").on(table.vegType),
+  ]
 );
 
 export const cartItems = pgTable(
@@ -120,9 +156,25 @@ export const orderPreviews = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    restaurantId: text("restaurant_id").notNull().default(""),
+    restaurantName: text("restaurant_name").notNull().default(""),
+    itemsSnapshot: jsonb("items_snapshot")
+      .$type<QuoteItemSnapshot[]>()
+      .notNull()
+      .default([]),
+    deliveryAddress: text("delivery_address").notNull().default(""),
     cartHash: text("cart_hash").notNull(),
+    subtotalAmount: integer("subtotal_amount").notNull().default(0),
+    deliveryFee: integer("delivery_fee").notNull().default(0),
+    platformFee: integer("platform_fee").notNull().default(0),
+    gstAmount: integer("gst_amount").notNull().default(0),
+    discountAmount: integer("discount_amount").notNull().default(0),
     totalAmount: integer("total_amount").notNull(),
+    etaMinutes: integer("eta_minutes").notNull().default(0),
     requiresHighValueConfirm: boolean("requires_high_value_confirm").notNull(),
+    highValueApprovedAt: timestamp("high_value_approved_at"),
+    highValueApprovedAmount: integer("high_value_approved_amount"),
+    safetyValidatedAt: timestamp("safety_validated_at").defaultNow().notNull(),
     used: boolean("used").notNull().default(false),
     expiresAt: timestamp("expires_at").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -142,6 +194,11 @@ export const orders = pgTable(
       .references(() => restaurants.id),
     restaurantName: text("restaurant_name").notNull(),
     deliveryAddress: text("delivery_address").notNull(),
+    subtotalAmount: integer("subtotal_amount").notNull().default(0),
+    deliveryFee: integer("delivery_fee").notNull().default(0),
+    platformFee: integer("platform_fee").notNull().default(0),
+    gstAmount: integer("gst_amount").notNull().default(0),
+    discountAmount: integer("discount_amount").notNull().default(0),
     totalAmount: integer("total_amount").notNull(),
     etaMinutes: integer("eta_minutes").notNull(),
     status: text("status").$type<OrderStatus>().notNull().default("PLACED"),
@@ -175,7 +232,10 @@ export const groupOrders = pgTable("group_orders", {
   hostName: text("host_name").notNull(),
   city: text("city").notNull(),
   restaurantId: text("restaurant_id").references(() => restaurants.id),
-  status: text("status").$type<"OPEN" | "IMPORTED">().notNull().default("OPEN"),
+  inviteToken: text("invite_token").notNull().default(""),
+  status: text("status").$type<"OPEN" | "IMPORTED" | "EXPIRED">().notNull().default("OPEN"),
+  expiresAt: timestamp("expires_at"),
+  deadlineAt: timestamp("deadline_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -187,6 +247,12 @@ export const groupOrderItems = pgTable(
       .notNull()
       .references(() => groupOrders.id, { onDelete: "cascade" }),
     contributorName: text("contributor_name").notNull(),
+    participantDiet: text("participant_diet").$type<DietType>().notNull().default("veg"),
+    participantAllergens: jsonb("participant_allergens")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    participantBudget: integer("participant_budget"),
     dishId: text("dish_id")
       .notNull()
       .references(() => dishes.id),

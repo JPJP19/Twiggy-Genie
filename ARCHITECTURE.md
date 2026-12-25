@@ -15,19 +15,20 @@ flowchart LR
 
 ## Key Design Decisions
 
-### 1. Why `confirmation_id` Lives in Server State
+### 1. Why `confirmation_id` Lives in Server State (Immutable Quote)
 
 Prompt instructions alone cannot prevent an LLM from hallucinating confirmation or skipping checkout steps, especially when exposed to untrusted text in restaurant descriptions.
 
-Instead, `preview_order` persists an `order_previews` record in PostgreSQL containing:
+`preview_order` persists an immutable `order_previews` quote in PostgreSQL containing:
 - `id`: cryptographically random `conf_*` token
 - `user_id`: bound strictly to the authenticated user
-- `cart_hash`: SHA-256 digest of the sorted `(dish_id, quantity)` list and `total_amount`
-- `requires_high_value_confirm`: boolean set when `total_amount > 2000`
-- `used`: single-use flag flipped atomically inside `place_order`'s DB transaction
-- `expires_at`: 10-minute TTL
+- `delivery_address`: snapshot of the user's delivery address at quote time
+- `items_snapshot` & fee breakdown (`subtotal`, `delivery_fee`, `platform_fee`, `gst_amount`, `discount_amount`, `total_amount`)
+- `cart_hash`: SHA-256 digest of `(dish_id, quantity)`, total payable, and delivery address
+- `requires_high_value_confirm` & `high_value_approved_at`: orders above ₹2,000 require a separate server-verified approval (`approve_high_value_quote`) bound to the exact quote and amount
+- `used` & `expires_at`: single-use flag claimed atomically inside `place_order`'s DB transaction (10-minute TTL)
 
-`place_order` rejects any request missing a matching, unused, unexpired `confirmation_id` or where the cart changed after preview. If `requires_high_value_confirm` is true, `place_order` additionally rejects unless `high_value_confirmed: true` is passed after a second explicit user confirmation.
+`place_order` atomically claims `used = true WHERE used = false`, re-validates live cart contents, diet, allergens, address match, and restaurant open status inside the same transaction.
 
 ### 2. How Genie Decides to Ask vs. Act
 

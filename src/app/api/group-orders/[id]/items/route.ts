@@ -1,12 +1,30 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { dishes, groupOrderItems, groupOrders, restaurants } from "@/db/schema";
+import {
+  dishes,
+  groupOrderItems,
+  groupOrders,
+  restaurants,
+} from "@/db/schema";
+import { resolveUserFromRequest } from "@/lib/auth";
+import {
+  findAllergenConflicts,
+  isDietCompatible,
+  normalizeAllergenList,
+  normalizeDiet,
+} from "@/lib/guardrails";
 
 const addGroupItemSchema = z.object({
+  token: z.string().min(1),
   contributor_name: z.string().min(1).max(60),
+  participant_diet: z
+    .enum(["veg", "jain", "eggetarian", "nonveg"])
+    .default("veg"),
+  participant_allergens: z.array(z.string()).default([]),
+  participant_budget: z.number().int().positive().max(50000).optional(),
   dish_id: z.string().min(1),
   quantity: z.number().int().min(1).max(20).default(1),
 });
@@ -25,12 +43,9 @@ export async function POST(
     .limit(1);
 
   if (!group) {
-    return NextResponse.json({ error: "Group order not found." }, { status: 404 });
-  }
-  if (group.status !== "OPEN") {
     return NextResponse.json(
-      { error: "This group order is already closed." },
-      { status: 400 }
+      { error: "Group order not found." },
+      { status: 404 }
     );
   }
 
@@ -40,6 +55,31 @@ export async function POST(
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Invalid payload", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    if (!group.inviteToken || parsed.data.token !== group.inviteToken) {
+      return NextResponse.json(
+        { error: "Invalid group invitation token." },
+        { status: 403 }
+      );
+    }
+    if (group.status !== "OPEN") {
+      return NextResponse.json(
+        { error: "This group order is already locked or imported." },
+        { status: 400 }
+      );
+    }
+    if (group.expiresAt && group.expiresAt.getTime() <= Date.now()) {
+      return NextResponse.json(
+        { error: "This group order has expired." },
+        { status: 410 }
+      );
+    }
+    if (group.deadlineAt && group.deadlineAt.getTime() <= Date.now()) {
+      return NextResponse.json(
+        { error: "The group order deadline has passed." },
         { status: 400 }
       );
     }
@@ -65,33 +105,83 @@ export async function POST(
       );
     }
 
-    if (group.restaurantId && group.restaurantId !== rest.id) {
+    const pDiet = normalizeDiet(parsed.data.participant_diet);
+    const pAllergens = normalizeAllergenList(parsed.data.participant_allergens);
+
+    if (!isDietCompatible(pDiet, dish)) {
       return NextResponse.json(
         {
-          error:
-            "All items in a group order must come from the same restaurant.",
+          error: `"${dish.name}" violates ${parsed.data.contributor_name}'s ${pDiet} diet.`,
         },
         { status: 400 }
       );
     }
 
-    if (!group.restaurantId) {
-      await db
-        .update(groupOrders)
-        .set({ restaurantId: rest.id })
-        .where(eq(groupOrders.id, group.id));
+    const conflicts = findAllergenConflicts(
+      pAllergens,
+      dish.allergens,
+      dish.mayContainAllergens
+    );
+    if (conflicts.length > 0) {
+      return NextResponse.json(
+        {
+          error: `"${dish.name}" conflicts with ${parsed.data.contributor_name}'s allergen(s): ${conflicts.join(", ")}.`,
+        },
+        { status: 400 }
+      );
     }
 
-    await db.insert(groupOrderItems).values({
-      id: crypto.randomUUID(),
-      groupOrderId: group.id,
-      contributorName: parsed.data.contributor_name.trim(),
-      dishId: dish.id,
-      quantity: parsed.data.quantity,
+    await db.transaction(async (tx) => {
+      // Lock group row to serialize restaurant selection & item insertion.
+      const [locked] = await tx
+        .select()
+        .from(groupOrders)
+        .where(and(eq(groupOrders.id, group.id), eq(groupOrders.status, "OPEN")))
+        .limit(1);
+      if (!locked) {
+        throw new Error("GROUP_CLOSED");
+      }
+      if (locked.restaurantId && locked.restaurantId !== rest.id) {
+        throw new Error("DIFFERENT_RESTAURANT");
+      }
+      if (!locked.restaurantId) {
+        await tx
+          .update(groupOrders)
+          .set({ restaurantId: rest.id })
+          .where(eq(groupOrders.id, group.id));
+      }
+
+      await tx.insert(groupOrderItems).values({
+        id: crypto.randomUUID(),
+        groupOrderId: group.id,
+        contributorName: parsed.data.contributor_name.trim(),
+        participantDiet: pDiet,
+        participantAllergens: pAllergens,
+        participantBudget: parsed.data.participant_budget ?? null,
+        dishId: dish.id,
+        quantity: parsed.data.quantity,
+      });
     });
 
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof Error) {
+      if (error.message === "GROUP_CLOSED") {
+        return NextResponse.json(
+          { error: "This group order is no longer open." },
+          { status: 400 }
+        );
+      }
+      if (error.message === "DIFFERENT_RESTAURANT") {
+        return NextResponse.json(
+          {
+            error:
+              "All items in a group order must come from the same restaurant.",
+          },
+          { status: 400 }
+        );
+      }
+    }
     console.error("Add group item error:", error);
     return NextResponse.json(
       { error: "Failed to add group item." },
@@ -104,33 +194,65 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const user = await resolveUserFromRequest(req);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const { id } = await context.params;
   const db = getDb();
-  const body = (await req.json().catch(() => ({}))) as {
-    restaurant_id?: string;
-  };
-  if (!body.restaurant_id) {
+  const [group] = await db
+    .select()
+    .from(groupOrders)
+    .where(and(eq(groupOrders.id, id), eq(groupOrders.hostUserId, user.id)))
+    .limit(1);
+
+  if (!group) {
     return NextResponse.json(
-      { error: "restaurant_id is required." },
+      { error: "Only the authenticated group host can configure this group." },
+      { status: 403 }
+    );
+  }
+  if (group.status !== "OPEN") {
+    return NextResponse.json(
+      { error: "Group order is already closed." },
       { status: 400 }
     );
   }
 
-  const [rest] = await db
-    .select()
-    .from(restaurants)
-    .where(eq(restaurants.id, body.restaurant_id))
-    .limit(1);
-  if (!rest || !rest.isOpen) {
-    return NextResponse.json(
-      { error: "Restaurant is closed or not found." },
-      { status: 400 }
+  const body = (await req.json().catch(() => ({}))) as {
+    restaurant_id?: string;
+    deadline_minutes?: number;
+  };
+
+  const updates: Partial<typeof groupOrders.$inferInsert> = {};
+  if (body.restaurant_id) {
+    const [rest] = await db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.id, body.restaurant_id))
+      .limit(1);
+    if (!rest || !rest.isOpen) {
+      return NextResponse.json(
+        { error: "Restaurant is closed or not found." },
+        { status: 400 }
+      );
+    }
+    updates.restaurantId = rest.id;
+  }
+  if (
+    typeof body.deadline_minutes === "number" &&
+    body.deadline_minutes >= 5 &&
+    body.deadline_minutes <= 240
+  ) {
+    updates.deadlineAt = new Date(
+      Date.now() + body.deadline_minutes * 60 * 1000
     );
   }
 
   await db
     .update(groupOrders)
-    .set({ restaurantId: rest.id })
-    .where(eq(groupOrders.id, id));
+    .set(updates)
+    .where(eq(groupOrders.id, group.id));
   return NextResponse.json({ ok: true });
 }

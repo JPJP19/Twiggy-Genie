@@ -11,12 +11,14 @@ function createPool(): Pool {
   if (!connectionString) {
     throw new Error("DATABASE_URL environment variable is not set");
   }
+  const isLocal =
+    connectionString.includes("localhost") ||
+    connectionString.includes("127.0.0.1");
+
   return new Pool({
     connectionString,
     max: 10,
-    ssl: connectionString.includes("localhost")
-      ? undefined
-      : { rejectUnauthorized: false },
+    ssl: isLocal ? undefined : true,
   });
 }
 

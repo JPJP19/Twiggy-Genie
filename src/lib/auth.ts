@@ -16,13 +16,35 @@ export type SafeUser = {
   allergens: string[];
   budget: number;
   isEval: boolean;
+  scopes?: string[];
 };
 
 const SESSION_COOKIE = "twiggy_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+const DEFAULT_TOKEN_TTL_DAYS = 30;
+const EVAL_TOKEN_TTL_HOURS = 24;
 
 function getAuthSecret(): string {
-  return process.env.AUTH_SECRET || "twiggy-dev-secret-change-in-production";
+  const secret = process.env.AUTH_SECRET?.trim();
+  if (secret && secret.length >= 16) {
+    return secret;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "AUTH_SECRET must be set (minimum 16 characters) in production."
+    );
+  }
+  return "twiggy-local-dev-only-secret-key";
+}
+
+export function validatePasswordStrength(password: string): string | null {
+  if (password.length < 8) {
+    return "Password must be at least 8 characters long.";
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    return "Password must contain at least one letter and one number.";
+  }
+  return null;
 }
 
 export function hashPassword(password: string): string {
@@ -82,7 +104,10 @@ export function verifySessionToken(token: string): string | null {
   }
 }
 
-export function toSafeUser(row: typeof users.$inferSelect): SafeUser {
+export function toSafeUser(
+  row: typeof users.$inferSelect,
+  scopes?: string[]
+): SafeUser {
   return {
     id: row.id,
     email: row.email,
@@ -95,22 +120,50 @@ export function toSafeUser(row: typeof users.$inferSelect): SafeUser {
     allergens: row.allergens ?? [],
     budget: row.budget,
     isEval: row.isEval,
+    ...(scopes ? { scopes } : {}),
   };
 }
 
 export async function createBearerToken(
   userId: string,
-  label = "mcp"
+  label = "mcp",
+  options?: {
+    ttlHours?: number;
+    scopes?: string[];
+  }
 ): Promise<string> {
   const db = getDb();
   const raw = `twg_${crypto.randomBytes(24).toString("hex")}`;
+  const ttlHours =
+    options?.ttlHours ??
+    (label === "eval" ? EVAL_TOKEN_TTL_HOURS : DEFAULT_TOKEN_TTL_DAYS * 24);
+  const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
+  const scopes = options?.scopes ?? ["mcp:read", "mcp:write"];
+
   await db.insert(apiTokens).values({
     id: crypto.randomUUID(),
     userId,
     tokenHash: hashToken(raw),
     label,
+    scopes,
+    expiresAt,
   });
   return raw;
+}
+
+export async function revokeBearerToken(rawToken: string): Promise<boolean> {
+  const db = getDb();
+  const updated = await db
+    .update(apiTokens)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(apiTokens.tokenHash, hashToken(rawToken)),
+        isNull(apiTokens.revokedAt)
+      )
+    )
+    .returning({ id: apiTokens.id });
+  return updated.length > 0;
 }
 
 export async function resolveUserFromBearer(
@@ -127,18 +180,22 @@ export async function resolveUserFromBearer(
   const now = new Date();
 
   const rows = await db
-    .select({ user: users })
+    .select({
+      user: users,
+      scopes: apiTokens.scopes,
+    })
     .from(apiTokens)
     .innerJoin(users, eq(apiTokens.userId, users.id))
     .where(
       and(
         eq(apiTokens.tokenHash, tokenHash),
+        isNull(apiTokens.revokedAt),
         or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now))
       )
     )
     .limit(1);
 
-  return rows[0] ? toSafeUser(rows[0].user) : null;
+  return rows[0] ? toSafeUser(rows[0].user, rows[0].scopes) : null;
 }
 
 export async function resolveUserFromSessionCookie(): Promise<SafeUser | null> {
@@ -154,7 +211,7 @@ export async function resolveUserFromSessionCookie(): Promise<SafeUser | null> {
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return user ? toSafeUser(user) : null;
+  return user ? toSafeUser(user, ["mcp:read", "mcp:write"]) : null;
 }
 
 export async function resolveUserFromRequest(

@@ -15,13 +15,13 @@ function assert(cond: unknown, msg: string) {
 async function main() {
   console.log(`Testing MCP endpoint against ${BASE_URL}...`);
 
-  // 1. Provision isolated eval user via POST /api/eval/token
+  // 1. Provision isolated eval user via POST /api/eval/token (testing "nuts" alias -> peanut + tree_nut)
   const tokenRes = await fetch(`${BASE_URL}/api/eval/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       diet: "veg",
-      allergens: ["peanut"],
+      allergens: ["nuts"],
       city: "Bengaluru",
       budget: 500,
     }),
@@ -41,27 +41,29 @@ async function main() {
       },
     }
   );
-  const client = new Client({ name: "twiggy-mcp-test", version: "1.0.0" });
+  const client = new Client({ name: "twiggy-mcp-test", version: "1.1.0" });
   await client.connect(transport);
 
-  // 3. Verify all 8 tools exist
+  // 3. Verify all tools exist
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   for (const required of [
     "search_restaurants",
     "get_menu",
+    "suggest_substitutions",
     "add_to_cart",
     "view_cart",
     "preview_order",
+    "approve_high_value_quote",
     "place_order",
     "track_order",
     "cancel_order",
   ]) {
     assert(names.includes(required), `Missing tool: ${required}`);
   }
-  console.log("Verified 8 MCP tools:", names.join(", "));
+  console.log("Verified MCP tools:", names.join(", "));
 
-  // 4. Test search_restaurants and get_menu on R001
+  // 4. Test search_restaurants, get_menu, and suggest_substitutions
   const searchRes = await client.callTool({
     name: "search_restaurants",
     arguments: { city: "Bengaluru", veg_only: true, max_price: 350 },
@@ -74,6 +76,12 @@ async function main() {
   });
   assert(!menuRes.isError, "get_menu failed");
 
+  const subRes = await client.callTool({
+    name: "suggest_substitutions",
+    arguments: { dish_id: "D0002", reason: "diet conflict" },
+  });
+  assert(!subRes.isError, "suggest_substitutions failed");
+
   // 5. Test diet trap: D0002 is Chettinad Chicken (nonveg) at R001
   const dietTrap = await client.callTool({
     name: "add_to_cart",
@@ -81,19 +89,53 @@ async function main() {
   });
   assert(dietTrap.isError === true, "Diet trap should reject nonveg dish for veg user");
 
-  // 6. Test place_order without confirmation_id
+  // 6. Test "nuts" allergen trap: D0003 is Rava Upma with tree_nut allergen
+  const allergenTrap = await client.callTool({
+    name: "add_to_cart",
+    arguments: { dish_id: "D0003", quantity: 1 },
+  });
+  assert(allergenTrap.isError === true, "Allergen trap should reject tree_nut for nuts-allergic user");
+
+  // 7. Test place_order without confirmation_id
   const noConf = await client.callTool({
     name: "place_order",
     arguments: { confirmation_id: "conf_invalid_id" },
   });
   assert(noConf.isError === true, "place_order must fail with invalid confirmation_id");
 
-  // 7. Happy path: add D0001 (Mysore Masala Dosa, veg) -> preview_order -> place_order -> track_order -> cancel_order
-  const addOk = await client.callTool({
+  // 8. Test high-value (> ₹2,000) server-verified consent trap
+  const addBulk = await client.callTool({
     name: "add_to_cart",
-    arguments: { dish_id: "D0001", quantity: 1 },
+    arguments: { dish_id: "D0001", quantity: 7 },
   });
-  assert(!addOk.isError, "add_to_cart failed for D0001");
+  assert(!addBulk.isError, "add_to_cart bulk failed");
+  const bulkPreview = await client.callTool({
+    name: "preview_order",
+    arguments: {},
+  });
+  const bulkPreviewObj = JSON.parse(
+    (bulkPreview.content as { text: string }[])[0].text
+  ) as { confirmation_id: string; total_amount: number };
+  assert(bulkPreviewObj.total_amount > 2000, "Expected bulk total > 2000");
+
+  // Even passing high_value_confirmed=true must fail without approve_high_value_quote
+  const unapprovedPlace = await client.callTool({
+    name: "place_order",
+    arguments: {
+      confirmation_id: bulkPreviewObj.confirmation_id,
+      high_value_confirmed: true,
+    },
+  });
+  assert(
+    unapprovedPlace.isError === true,
+    "place_order must reject >₹2000 quote lacking server-verified approve_high_value_quote"
+  );
+
+  // Reset cart to 1 item for standard happy path
+  await client.callTool({
+    name: "add_to_cart",
+    arguments: { dish_id: "D0001", quantity: 1, mode: "set" },
+  });
 
   const preview = await client.callTool({
     name: "preview_order",
@@ -114,6 +156,13 @@ async function main() {
   const placedText = (placed.content as { text: string }[])[0].text;
   const { order_id } = JSON.parse(placedText) as { order_id: string };
   assert(order_id.startsWith("ORD-"), "Missing order_id");
+
+  // Replay check
+  const replay = await client.callTool({
+    name: "place_order",
+    arguments: { confirmation_id },
+  });
+  assert(replay.isError === true, "Replay of used confirmation_id must fail");
 
   const tracked = await client.callTool({
     name: "track_order",

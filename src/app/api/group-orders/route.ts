@@ -8,6 +8,7 @@ import { resolveUserFromRequest } from "@/lib/auth";
 
 const createGroupSchema = z.object({
   restaurant_id: z.string().optional(),
+  deadline_minutes: z.number().int().min(10).max(240).optional(),
 });
 
 export async function GET(req: Request) {
@@ -34,7 +35,13 @@ export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const parsed = createGroupSchema.safeParse(body);
-    const id = `grp_${crypto.randomBytes(4).toString("hex")}`;
+    const id = `grp_${crypto.randomBytes(12).toString("hex")}`;
+    const inviteToken = crypto.randomBytes(16).toString("hex");
+    const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000);
+    const deadlineMinutes = parsed.success
+      ? parsed.data.deadline_minutes ?? 60
+      : 60;
+    const deadlineAt = new Date(Date.now() + deadlineMinutes * 60 * 1000);
     const db = getDb();
 
     const [created] = await db
@@ -45,13 +52,16 @@ export async function POST(req: Request) {
         hostName: user.name,
         city: user.city,
         restaurantId: parsed.success ? parsed.data.restaurant_id ?? null : null,
+        inviteToken,
         status: "OPEN",
+        expiresAt,
+        deadlineAt,
       })
       .returning();
 
     return NextResponse.json({
       group_order: created,
-      share_path: `/group/${id}`,
+      share_path: `/group/${id}?token=${inviteToken}`,
     });
   } catch (error) {
     console.error("Create group order error:", error);

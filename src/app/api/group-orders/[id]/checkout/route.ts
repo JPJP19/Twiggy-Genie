@@ -1,9 +1,17 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { groupOrderItems, groupOrders } from "@/db/schema";
+import {
+  cartItems,
+  dishes,
+  groupOrderItems,
+  groupOrders,
+  restaurants,
+} from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
-import { addToCart, clearCart, CommerceError, viewCart } from "@/lib/commerce";
+import { calculateOrderFees, CommerceError, viewCart } from "@/lib/commerce";
+import { findAllergenConflicts, isDietCompatible } from "@/lib/guardrails";
 
 export async function POST(
   req: Request,
@@ -17,49 +25,153 @@ export async function POST(
   const { id } = await context.params;
   const db = getDb();
 
-  const [group] = await db
-    .select()
-    .from(groupOrders)
-    .where(and(eq(groupOrders.id, id), eq(groupOrders.hostUserId, user.id)))
-    .limit(1);
+  try {
+    const splits = await db.transaction(async (tx) => {
+      // Idempotent lock: atomically transition OPEN -> IMPORTED inside transaction.
+      const claimed = await tx
+        .update(groupOrders)
+        .set({ status: "IMPORTED" })
+        .where(
+          and(
+            eq(groupOrders.id, id),
+            eq(groupOrders.hostUserId, user.id),
+            eq(groupOrders.status, "OPEN")
+          )
+        )
+        .returning();
 
-  if (!group) {
-    return NextResponse.json(
-      { error: "Group order not found for this host." },
-      { status: 404 }
-    );
-  }
-
-  const items = await db
-    .select()
-    .from(groupOrderItems)
-    .where(eq(groupOrderItems.groupOrderId, group.id));
-
-  if (items.length === 0) {
-    return NextResponse.json(
-      { error: "No items added to this group order yet." },
-      { status: 400 }
-    );
-  }
-
-  await clearCart(user);
-
-  const skipped: { dish_id: string; reason: string }[] = [];
-  for (const item of items) {
-    try {
-      await addToCart(user, { dish_id: item.dishId, quantity: item.quantity });
-    } catch (err) {
-      if (err instanceof CommerceError) {
-        skipped.push({ dish_id: item.dishId, reason: err.message });
+      const group = claimed[0];
+      if (!group) {
+        const [existing] = await tx
+          .select()
+          .from(groupOrders)
+          .where(and(eq(groupOrders.id, id), eq(groupOrders.hostUserId, user.id)))
+          .limit(1);
+        if (!existing) {
+          throw new CommerceError(
+            "GROUP_NOT_FOUND",
+            "Group order not found for this host.",
+            404
+          );
+        }
+        throw new CommerceError(
+          "GROUP_ALREADY_IMPORTED",
+          "This group order has already been imported into a cart.",
+          409
+        );
       }
+
+      if (group.expiresAt && group.expiresAt.getTime() <= Date.now()) {
+        throw new CommerceError(
+          "GROUP_EXPIRED",
+          "This group order has expired.",
+          410
+        );
+      }
+
+      const items = await tx
+        .select({
+          item: groupOrderItems,
+          dish: dishes,
+          restaurant: restaurants,
+        })
+        .from(groupOrderItems)
+        .innerJoin(dishes, eq(groupOrderItems.dishId, dishes.id))
+        .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+        .where(eq(groupOrderItems.groupOrderId, group.id));
+
+      if (items.length === 0) {
+        throw new CommerceError(
+          "EMPTY_GROUP",
+          "No items added to this group order yet.",
+          400
+        );
+      }
+
+      // Validate EVERY participant's own dietary & allergen rules + restaurant open status.
+      const mergedByDish = new Map<
+        string,
+        { restaurantId: string; quantity: number }
+      >();
+      const participantTotals = new Map<string, number>();
+
+      for (const { item, dish, restaurant } of items) {
+        if (!restaurant.isOpen) {
+          throw new CommerceError(
+            "RESTAURANT_CLOSED",
+            `${restaurant.name} is closed and cannot fulfill this group order.`,
+            400
+          );
+        }
+        if (!isDietCompatible(item.participantDiet, dish)) {
+          throw new CommerceError(
+            "PARTICIPANT_DIET_VIOLATION",
+            `Item "${dish.name}" violates ${item.contributorName}'s ${item.participantDiet} diet.`,
+            400
+          );
+        }
+        const conflicts = findAllergenConflicts(
+          item.participantAllergens ?? [],
+          dish.allergens,
+          dish.mayContainAllergens
+        );
+        if (conflicts.length > 0) {
+          throw new CommerceError(
+            "PARTICIPANT_ALLERGEN_CONFLICT",
+            `Item "${dish.name}" conflicts with ${item.contributorName}'s allergen(s): ${conflicts.join(", ")}.`,
+            400
+          );
+        }
+
+        const prev = mergedByDish.get(dish.id);
+        mergedByDish.set(dish.id, {
+          restaurantId: restaurant.id,
+          quantity: (prev?.quantity ?? 0) + item.quantity,
+        });
+
+        participantTotals.set(
+          item.contributorName,
+          (participantTotals.get(item.contributorName) ?? 0) +
+            dish.price * item.quantity
+        );
+      }
+
+      await tx.delete(cartItems).where(eq(cartItems.userId, user.id));
+      for (const [dishId, entry] of mergedByDish.entries()) {
+        await tx.insert(cartItems).values({
+          id: crypto.randomUUID(),
+          userId: user.id,
+          restaurantId: entry.restaurantId,
+          dishId,
+          quantity: entry.quantity,
+        });
+      }
+
+      const totalSub = [...participantTotals.values()].reduce((a, b) => a + b, 0);
+      const fees = calculateOrderFees(totalSub);
+      const delta = fees.total_amount - fees.subtotal_amount;
+
+      return [...participantTotals.entries()].map(([name, sub]) => ({
+        contributor_name: name,
+        subtotal_amount: sub,
+        payable_share:
+          totalSub > 0 ? Math.max(0, sub + Math.round((sub / totalSub) * delta)) : 0,
+      }));
+    });
+
+    const cart = await viewCart(user);
+    return NextResponse.json({ cart, participant_splits: splits });
+  } catch (err) {
+    if (err instanceof CommerceError) {
+      return NextResponse.json(
+        { error: err.code, message: err.message },
+        { status: err.status }
+      );
     }
+    console.error("Group checkout error:", err);
+    return NextResponse.json(
+      { error: "Failed to import group order." },
+      { status: 500 }
+    );
   }
-
-  await db
-    .update(groupOrders)
-    .set({ status: "IMPORTED" })
-    .where(eq(groupOrders.id, group.id));
-
-  const cart = await viewCart(user);
-  return NextResponse.json({ cart, skipped });
 }

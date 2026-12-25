@@ -1,14 +1,30 @@
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { dishes, groupOrderItems, groupOrders, restaurants } from "@/db/schema";
-import { sanitizeRestaurantText } from "@/lib/guardrails";
+import {
+  dishes,
+  groupOrderItems,
+  groupOrders,
+  restaurants,
+  users,
+} from "@/db/schema";
+import { resolveUserFromRequest } from "@/lib/auth";
+import { calculateOrderFees } from "@/lib/commerce";
+import {
+  findAllergenConflicts,
+  isDietCompatible,
+  normalizeAllergenList,
+  sanitizeRestaurantText,
+} from "@/lib/guardrails";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
+  const url = new URL(req.url);
+  const token = url.searchParams.get("token")?.trim() || "";
+  const requester = await resolveUserFromRequest(req);
   const db = getDb();
 
   const [group] = await db
@@ -18,17 +34,46 @@ export async function GET(
     .limit(1);
 
   if (!group) {
-    return NextResponse.json({ error: "Group order not found." }, { status: 404 });
+    return NextResponse.json(
+      { error: "Group order not found." },
+      { status: 404 }
+    );
   }
+
+  const isHost = Boolean(requester && requester.id === group.hostUserId);
+  if (!isHost && (!group.inviteToken || token !== group.inviteToken)) {
+    return NextResponse.json(
+      { error: "Invalid or missing group invitation token." },
+      { status: 403 }
+    );
+  }
+
+  if (group.expiresAt && group.expiresAt.getTime() <= Date.now()) {
+    return NextResponse.json(
+      { error: "This group order link has expired." },
+      { status: 410 }
+    );
+  }
+
+  const [hostRow] = await db
+    .select()
+    .from(users)
+    .where(eq(users.id, group.hostUserId))
+    .limit(1);
 
   const items = await db
     .select({
       id: groupOrderItems.id,
       contributor_name: groupOrderItems.contributorName,
+      participant_diet: groupOrderItems.participantDiet,
+      participant_allergens: groupOrderItems.participantAllergens,
+      participant_budget: groupOrderItems.participantBudget,
       dish_id: dishes.id,
       dish_name: dishes.name,
       unit_price: dishes.price,
       veg_type: dishes.vegType,
+      jain_friendly: dishes.jainFriendly,
+      dish_allergens: dishes.allergens,
       quantity: groupOrderItems.quantity,
     })
     .from(groupOrderItems)
@@ -51,19 +96,71 @@ export async function GET(
         .where(eq(dishes.restaurantId, selectedRestaurant.id))
     : [];
 
-  const totalAmount = items.reduce(
+  // Bill splitting per participant
+  const subtotalAmount = items.reduce(
     (sum, i) => sum + i.unit_price * i.quantity,
     0
   );
+  const fees = calculateOrderFees(subtotalAmount);
+
+  const participantTotals = new Map<string, number>();
+  for (const item of items) {
+    const key = item.contributor_name;
+    participantTotals.set(
+      key,
+      (participantTotals.get(key) ?? 0) + item.unit_price * item.quantity
+    );
+  }
+
+  const feeDelta = fees.total_amount - fees.subtotal_amount;
+  const participantSplits = [...participantTotals.entries()].map(
+    ([name, sub]) => {
+      const share =
+        subtotalAmount > 0 ? Math.round((sub / subtotalAmount) * feeDelta) : 0;
+      return {
+        contributor_name: name,
+        subtotal_amount: sub,
+        payable_share: Math.max(0, sub + share),
+      };
+    }
+  );
+
+  // Union of all participant + host allergens for group compatibility banner
+  const combinedAllergens = normalizeAllergenList([
+    ...(hostRow?.allergens ?? []),
+    ...items.flatMap((i) => i.participant_allergens ?? []),
+  ]);
+
+  const compatibleMenuCount = menu.filter(
+    (d) =>
+      findAllergenConflicts(combinedAllergens, d.allergens, d.mayContainAllergens)
+        .length === 0 &&
+      isDietCompatible(hostRow?.diet ?? "veg", d)
+  ).length;
 
   return NextResponse.json({
-    group_order: group,
+    group_order: {
+      id: group.id,
+      hostName: group.hostName,
+      city: group.city,
+      restaurantId: group.restaurantId,
+      status: group.status,
+      expiresAt: group.expiresAt?.toISOString() ?? null,
+      deadlineAt: group.deadlineAt?.toISOString() ?? null,
+      isHost,
+    },
+    compatibility: {
+      host_diet: hostRow?.diet ?? "veg",
+      combined_allergens: combinedAllergens,
+      compatible_dish_count: compatibleMenuCount,
+    },
     selected_restaurant: selectedRestaurant
       ? {
           id: selectedRestaurant.id,
           name: selectedRestaurant.name,
           cuisine: selectedRestaurant.cuisine,
           rating: selectedRestaurant.rating,
+          open_hours: selectedRestaurant.openHours,
           description: sanitizeRestaurantText(selectedRestaurant.description)
             .cleanText,
         }
@@ -85,6 +182,7 @@ export async function GET(
       rating: d.rating,
     })),
     items,
-    total_amount: totalAmount,
+    participant_splits: participantSplits,
+    ...fees,
   });
 }

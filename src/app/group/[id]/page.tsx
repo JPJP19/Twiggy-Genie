@@ -1,9 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Users, Plus, UtensilsCrossed, ArrowLeft } from "lucide-react";
+import { Users, Plus, UtensilsCrossed, ArrowLeft, ShieldCheck } from "lucide-react";
+
+const ALLERGENS = [
+  "peanut",
+  "dairy",
+  "gluten",
+  "soy",
+  "egg",
+  "tree_nut",
+  "shellfish",
+];
 
 interface GroupPayload {
   group_order: {
@@ -12,12 +22,20 @@ interface GroupPayload {
     city: string;
     restaurantId: string | null;
     status: string;
+    deadlineAt: string | null;
+    isHost: boolean;
+  };
+  compatibility: {
+    host_diet: string;
+    combined_allergens: string[];
+    compatible_dish_count: number;
   };
   selected_restaurant: {
     id: string;
     name: string;
     cuisine: string;
     rating: number;
+    open_hours: string;
     description: string;
   } | null;
   open_restaurants: {
@@ -38,37 +56,58 @@ interface GroupPayload {
   items: {
     id: string;
     contributor_name: string;
+    participant_diet: string;
+    participant_allergens: string[];
     dish_id: string;
     dish_name: string;
     unit_price: number;
     veg_type: string;
     quantity: number;
   }[];
+  participant_splits: {
+    contributor_name: string;
+    subtotal_amount: number;
+    payable_share: number;
+  }[];
   total_amount: number;
 }
 
 export default function GroupOrderPage() {
   const params = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const groupId = params.id;
+  const inviteToken = searchParams.get("token") || "";
+
   const [data, setData] = useState<GroupPayload | null>(null);
   const [friendName, setFriendName] = useState("");
+  const [diet, setDiet] = useState<"veg" | "jain" | "eggetarian" | "nonveg">("veg");
+  const [allergens, setAllergens] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await fetch(`/api/group-orders/${encodeURIComponent(groupId)}`);
+    const res = await fetch(
+      `/api/group-orders/${encodeURIComponent(groupId)}?token=${encodeURIComponent(inviteToken)}`
+    );
     if (!res.ok) {
-      setError("Group order link is invalid or expired.");
+      const body = await res.json().catch(() => ({}));
+      setError(body.error || "Group order link is invalid or expired.");
       return;
     }
     setData(await res.json());
-  }, [groupId]);
+  }, [groupId, inviteToken]);
 
   useEffect(() => {
     load();
     const timer = setInterval(load, 5000);
     return () => clearInterval(timer);
   }, [load]);
+
+  const toggleAllergen = (item: string) => {
+    setAllergens((prev) =>
+      prev.includes(item) ? prev.filter((a) => a !== item) : [...prev, item]
+    );
+  };
 
   async function selectRestaurant(restaurantId: string) {
     setBusy(true);
@@ -84,7 +123,7 @@ export default function GroupOrderPage() {
       );
       if (!res.ok) {
         const d = await res.json();
-        setError(d.error || "Could not select restaurant.");
+        setError(d.error || "Only the host can pick the restaurant.");
         return;
       }
       await load();
@@ -107,7 +146,10 @@ export default function GroupOrderPage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            token: inviteToken,
             contributor_name: friendName.trim(),
+            participant_diet: diet,
+            participant_allergens: allergens,
             dish_id: dishId,
             quantity: 1,
           }),
@@ -160,7 +202,10 @@ export default function GroupOrderPage() {
                 {data.group_order.hostName}&apos;s Group Order ({data.group_order.city})
               </h1>
               <p className="text-[11px] text-slate-500">
-                Share code: <code className="font-mono">{data.group_order.id}</code>
+                Status: {data.group_order.status}
+                {data.group_order.deadlineAt
+                  ? ` • Deadline ${new Date(data.group_order.deadlineAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                  : ""}
               </p>
             </div>
           </div>
@@ -176,17 +221,65 @@ export default function GroupOrderPage() {
 
       <main className="mx-auto grid max-w-5xl grid-cols-1 gap-6 p-4 md:grid-cols-12">
         <section className="md:col-span-7 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <label className="block text-xs font-semibold text-slate-700">
-              Your name
-            </label>
-            <input
-              type="text"
-              value={friendName}
-              onChange={(e) => setFriendName(e.target.value)}
-              placeholder="e.g. Riya"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
-            />
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Your name
+                </label>
+                <input
+                  type="text"
+                  value={friendName}
+                  onChange={(e) => setFriendName(e.target.value)}
+                  placeholder="e.g. Riya"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Your diet
+                </label>
+                <select
+                  value={diet}
+                  onChange={(e) =>
+                    setDiet(
+                      e.target.value as "veg" | "jain" | "eggetarian" | "nonveg"
+                    )
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                >
+                  <option value="veg">Veg</option>
+                  <option value="jain">Jain</option>
+                  <option value="eggetarian">Eggetarian</option>
+                  <option value="nonveg">Non-Veg</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Your allergens (enforced on your items)
+              </label>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {ALLERGENS.map((item) => {
+                  const active = allergens.includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => toggleAllergen(item)}
+                      className={`rounded-full border px-2.5 py-0.5 text-xs capitalize ${
+                        active
+                          ? "border-orange-600 bg-orange-50 text-orange-700 font-medium"
+                          : "border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {item.replace("_", " ")}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {error && (
@@ -198,37 +291,48 @@ export default function GroupOrderPage() {
           {!data.selected_restaurant ? (
             <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900">
-                Pick an open restaurant in {data.group_order.city}
+                {data.group_order.isHost
+                  ? `Pick an open restaurant in ${data.group_order.city}`
+                  : `Waiting for ${data.group_order.hostName} (host) to select a restaurant`}
               </h2>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {data.open_restaurants.map((rest) => (
-                  <button
-                    key={rest.id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => selectRestaurant(rest.id)}
-                    className="rounded-lg border border-slate-200 p-3 text-left hover:border-orange-400 hover:bg-orange-50/40 transition-colors"
-                  >
-                    <div className="text-xs font-semibold text-slate-900">
-                      {rest.name}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">
-                      {rest.cuisine} • ★ {rest.rating}
-                    </div>
-                  </button>
-                ))}
-              </div>
+              {data.group_order.isHost && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {data.open_restaurants.map((rest) => (
+                    <button
+                      key={rest.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => selectRestaurant(rest.id)}
+                      className="rounded-lg border border-slate-200 p-3 text-left hover:border-orange-400 hover:bg-orange-50/40 transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-slate-900">
+                        {rest.name}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {rest.cuisine} • ★ {rest.rating}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  {data.selected_restaurant.name}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {data.selected_restaurant.cuisine} • ★{" "}
-                  {data.selected_restaurant.rating}
-                </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {data.selected_restaurant.name}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {data.selected_restaurant.cuisine} • ★{" "}
+                    {data.selected_restaurant.rating} •{" "}
+                    {data.selected_restaurant.open_hours}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
+                  <ShieldCheck className="h-3 w-3" />
+                  {data.compatibility.compatible_dish_count} group-safe dishes
+                </span>
               </div>
               <div className="divide-y divide-slate-100">
                 {data.menu.map((dish) => (
@@ -263,7 +367,7 @@ export default function GroupOrderPage() {
           )}
         </section>
 
-        <section className="md:col-span-5">
+        <section className="md:col-span-5 space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
@@ -271,13 +375,14 @@ export default function GroupOrderPage() {
                 <span>Group Bag</span>
               </div>
               <span className="text-xs font-semibold text-slate-700">
-                ₹{data.total_amount}
+                Payable: ₹{data.total_amount}
               </span>
             </div>
 
             {data.items.length === 0 ? (
               <p className="text-xs text-slate-400">
-                No dishes added yet. Enter your name and add an item.
+                No dishes added yet. Enter your name, diet, and allergens to add
+                an item.
               </p>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -291,12 +396,33 @@ export default function GroupOrderPage() {
                         {item.dish_name} × {item.quantity}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Added by {item.contributor_name}
+                        {item.contributor_name} ({item.participant_diet}
+                        {item.participant_allergens.length > 0
+                          ? `, no ${item.participant_allergens.join(", ")}`
+                          : ""}
+                        )
                       </div>
                     </div>
                     <span className="font-semibold text-slate-800">
                       ₹{item.unit_price * item.quantity}
                     </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {data.participant_splits.length > 0 && (
+              <div className="border-t border-slate-200 pt-3 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Automatic Bill Split
+                </div>
+                {data.participant_splits.map((s) => (
+                  <div
+                    key={s.contributor_name}
+                    className="flex items-center justify-between text-xs text-slate-700"
+                  >
+                    <span>{s.contributor_name}</span>
+                    <span className="font-semibold">₹{s.payable_share}</span>
                   </div>
                 ))}
               </div>

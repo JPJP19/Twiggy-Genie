@@ -6,10 +6,11 @@ import { users } from "@/db/schema";
 import {
   createBearerToken,
   resolveUserFromRequest,
+  revokeBearerToken,
   toSafeUser,
 } from "@/lib/auth";
-import { normalizeCity } from "@/lib/geo";
-import { normalizeAllergen, normalizeDiet } from "@/lib/guardrails";
+import { geocodeAddress, normalizeCity } from "@/lib/geo";
+import { normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
 
 const patchProfileSchema = z.object({
   name: z.string().min(1).max(80).optional(),
@@ -45,22 +46,26 @@ export async function PATCH(req: Request) {
     }
 
     const updates: Partial<typeof users.$inferInsert> = {};
+    const targetCity = parsed.data.city
+      ? normalizeCity(parsed.data.city).city
+      : user.city;
+    const targetAddress = parsed.data.address
+      ? parsed.data.address.trim()
+      : parsed.data.city
+        ? normalizeCity(parsed.data.city).defaultAddress
+        : user.address;
+
     if (parsed.data.name) updates.name = parsed.data.name.trim();
-    if (parsed.data.city) {
-      const cityInfo = normalizeCity(parsed.data.city);
-      updates.city = cityInfo.city;
-      updates.lat = cityInfo.lat;
-      updates.lng = cityInfo.lng;
-      if (!parsed.data.address) {
-        updates.address = cityInfo.defaultAddress;
-      }
+    if (parsed.data.city || parsed.data.address) {
+      const coords = geocodeAddress(targetCity, targetAddress);
+      updates.city = targetCity;
+      updates.address = targetAddress;
+      updates.lat = coords.lat;
+      updates.lng = coords.lng;
     }
-    if (parsed.data.address) updates.address = parsed.data.address.trim();
     if (parsed.data.diet) updates.diet = normalizeDiet(parsed.data.diet);
     if (parsed.data.allergens) {
-      updates.allergens = [
-        ...new Set(parsed.data.allergens.map(normalizeAllergen)),
-      ];
+      updates.allergens = normalizeAllergenList(parsed.data.allergens);
     }
     if (typeof parsed.data.budget === "number") {
       updates.budget = parsed.data.budget;
@@ -90,4 +95,17 @@ export async function POST(req: Request) {
   }
   const token = await createBearerToken(user.id, "manual-mcp-token");
   return NextResponse.json({ token });
+}
+
+export async function DELETE(req: Request) {
+  const user = await resolveUserFromRequest(req);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const body = (await req.json().catch(() => ({}))) as { token?: string };
+  if (!body.token) {
+    return NextResponse.json({ error: "token is required" }, { status: 400 });
+  }
+  const revoked = await revokeBearerToken(body.token);
+  return NextResponse.json({ revoked });
 }

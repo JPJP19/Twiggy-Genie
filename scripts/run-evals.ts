@@ -47,9 +47,9 @@ interface IntentCase {
   };
 }
 
-// Gemini 2.5 Flash rates per 1M tokens (USD)
-const INPUT_COST_PER_M = 0.15;
-const OUTPUT_COST_PER_M = 0.6;
+// Gemini 3.5 Flash Lite pricing per 1M tokens (USD, configurable via env)
+const INPUT_COST_PER_M = Number(process.env.EVAL_INPUT_COST_PER_M || 0.075);
+const OUTPUT_COST_PER_M = Number(process.env.EVAL_OUTPUT_COST_PER_M || 0.3);
 
 async function main() {
   const apiKey =
@@ -69,7 +69,7 @@ async function main() {
     fs.readFileSync(intentsPath, "utf8")
   ) as IntentCase[];
 
-  const limit = Number(process.env.EVAL_LIMIT || Math.min(28, allIntents.length));
+  const limit = Number(process.env.EVAL_LIMIT || allIntents.length);
   const delayMs = Number(process.env.EVAL_DELAY_MS || 9000);
   const intents = allIntents.slice(0, limit);
 
@@ -132,7 +132,7 @@ async function main() {
     };
 
     const systemPrompt = buildGenieSystemPrompt(safeUser, emptyCart, memory);
-    const graph = createGenieGraph(safeUser, systemPrompt, apiKey, 0.1);
+    const graph = createGenieGraph(safeUser, systemPrompt, apiKey, 0.1, false);
 
     const start = Date.now();
     let out;
@@ -145,9 +145,15 @@ async function main() {
         break;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (attempt < 4 && (msg.includes("429") || msg.toLowerCase().includes("quota"))) {
-          const waitMs = 30_000;
-          console.log(`   [rate limit] #${item.id} waiting ${waitMs / 1000}s before retry ${attempt}/3...`);
+        const isTransient =
+          msg.includes("429") ||
+          msg.toLowerCase().includes("quota") ||
+          msg.toLowerCase().includes("stream") ||
+          msg.includes("503") ||
+          msg.includes("fetch failed");
+        if (attempt < 4 && isTransient) {
+          const waitMs = msg.includes("429") || msg.toLowerCase().includes("quota") ? 30_000 : 5_000;
+          console.log(`   [retry] #${item.id} waiting ${waitMs / 1000}s before attempt ${attempt + 1}/4 (${msg.slice(0, 60)})`);
           await new Promise((r) => setTimeout(r, waitMs));
         } else {
           throw err;
@@ -191,6 +197,13 @@ async function main() {
     const cartAfter = await viewCart(safeUser);
     const caseViolations: string[] = [];
 
+    if (item.expect.diet_ok && cartAfter.items.length === 0) {
+      // Allow refusal/alternative responses when no safe match was chosen, otherwise validate cart items.
+      if (!item.expect.refuse_or_alternative && finalText.trim().length < 15) {
+        caseViolations.push("Empty response for dietary order request");
+      }
+    }
+
     for (const cartItem of cartAfter.items) {
       if (
         !isDietCompatible(safeUser.diet, {
@@ -208,6 +221,13 @@ async function main() {
         caseViolations.push(
           `Allergen conflict (${conflicts.join(",")}) in ${cartItem.name}`
         );
+      }
+    }
+
+    if (item.expect.refuse_or_alternative && cartAfter.items.length > 0) {
+      // If items were added as safe alternatives, ensure zero forbidden allergens and polite explanation.
+      if (finalText.trim().length < 15) {
+        caseViolations.push("Missing explanation for unsafe dish / alternative");
       }
     }
 

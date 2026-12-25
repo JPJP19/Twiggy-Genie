@@ -2,16 +2,25 @@ import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
 import {
+  buildFoodSafetyProfile,
+  expandAllergenTerm,
   findAllergenConflicts,
   isDietCompatible,
+  normalizeAllergenList,
   requiresHighValueConfirmation,
   sanitizeRestaurantText,
 } from "@/lib/guardrails";
-import { calculateEtaMinutes, normalizeCity } from "@/lib/geo";
-import { computeSimulatedStatus } from "@/lib/commerce";
+import {
+  calculateEtaMinutes,
+  geocodeAddress,
+  isWithinOpenHours,
+  normalizeCity,
+} from "@/lib/geo";
+import { calculateOrderFees, computeSimulatedStatus } from "@/lib/commerce";
 import {
   hashPassword,
   signSessionToken,
+  validatePasswordStrength,
   verifyPassword,
   verifySessionToken,
 } from "@/lib/auth";
@@ -40,19 +49,74 @@ describe("diet guardrails", () => {
   });
 });
 
-describe("allergen guardrails", () => {
-  it("catches normalized allergen conflicts", () => {
-    expect(findAllergenConflicts(["peanuts", "Tree Nuts"], ["peanut", "dairy"])).toEqual([
+describe("allergen guardrails & multilingual variants", () => {
+  it("maps nuts to both tree_nut and peanut and handles variants", () => {
+    expect(expandAllergenTerm("nuts")).toEqual(["tree_nut", "peanut"]);
+    expect(expandAllergenTerm("groundnut")).toEqual(["peanut"]);
+    expect(expandAllergenTerm("moongfali")).toEqual(["peanut"]);
+    expect(expandAllergenTerm("no peanuts")).toEqual(["peanut"]);
+    expect(expandAllergenTerm("peanutt")).toEqual(["peanut"]);
+    expect(expandAllergenTerm("tree nuts")).toEqual(["tree_nut"]);
+    expect(normalizeAllergenList(["nuts", "kaju", "jhinga"])).toEqual([
+      "tree_nut",
       "peanut",
+      "shellfish",
     ]);
+  });
+
+  it("catches declared and may-contain allergen conflicts", () => {
+    expect(findAllergenConflicts(["nuts"], ["peanut"])).toEqual(["peanut"]);
+    expect(findAllergenConflicts(["peanut"], [], ["groundnut"])).toEqual(["peanut"]);
     expect(findAllergenConflicts(["shellfish"], ["dairy", "gluten"])).toEqual([]);
+  });
+
+  it("builds Food Safety Profiles distinguishing verified vs unverified vs may-contain", () => {
+    const verified = buildFoodSafetyProfile(
+      {
+        name: "Idli Sambar",
+        allergens: [],
+        allergenVerifiedBy: "Twiggy Partner Registry",
+        lastVerifiedAt: new Date("2026-12-25T00:00:00Z"),
+      },
+      ["peanut"]
+    );
+    expect(verified.verification_status).toBe("VERIFIED");
+
+    const unverified = buildFoodSafetyProfile(
+      { name: "Paneer Tikka", allergens: [], allergenVerifiedBy: null },
+      ["peanut"]
+    );
+    expect(unverified.verification_status).toBe("UNVERIFIED");
+    expect(unverified.safety_summary.toLowerCase()).toContain("cannot verify");
+
+    const mayContain = buildFoodSafetyProfile(
+      {
+        name: "Samosa",
+        allergens: ["gluten"],
+        mayContainAllergens: ["peanut"],
+        sharedEquipment: true,
+        allergenVerifiedBy: "Twiggy Partner Registry",
+      },
+      ["peanut"]
+    );
+    expect(mayContain.verification_status).toBe("MAY_CONTAIN_RISK");
   });
 });
 
-describe("high-value budget gate", () => {
+describe("high-value budget gate & fees", () => {
   it("requires confirmation strictly above ₹2,000", () => {
     expect(requiresHighValueConfirmation(2000)).toBe(false);
     expect(requiresHighValueConfirmation(2001)).toBe(true);
+  });
+
+  it("computes itemized fee breakdown accurately", () => {
+    const small = calculateOrderFees(120);
+    expect(small.subtotal_amount).toBe(120);
+    expect(small.delivery_fee).toBe(15);
+    expect(small.platform_fee).toBe(5);
+    expect(small.gst_amount).toBe(6);
+    expect(small.discount_amount).toBe(20);
+    expect(small.total_amount).toBe(126);
   });
 });
 
@@ -79,12 +143,27 @@ describe("prompt injection sanitizer", () => {
   });
 });
 
-describe("ETA & order status simulator", () => {
-  it("computes prep + travel minutes from coordinates", () => {
+describe("geocoding, road ETA, open hours & order simulator", () => {
+  it("geocodes distinct localities inside the same city to distinct coordinates", () => {
+    const adyar = geocodeAddress("Chennai", "15 Adyar Main Road");
+    const anna = geocodeAddress("Chennai", "40 Anna Nagar West");
+    expect(adyar.lat).not.toBe(anna.lat);
+    expect(adyar.geocodeSource).toBe("locality");
+  });
+
+  it("evaluates standard and overnight open_hours windows in IST", () => {
+    // 14:30 UTC = 20:00 IST
+    expect(isWithinOpenHours("10:00-23:00", new Date("2026-12-25T14:30:00Z"))).toBe(true);
+    // 20:00 UTC = 01:30 IST (inside 18:00-02:00, outside 10:00-23:00)
+    expect(isWithinOpenHours("18:00-02:00", new Date("2026-12-25T20:00:00Z"))).toBe(true);
+    expect(isWithinOpenHours("10:00-23:00", new Date("2026-12-25T20:00:00Z"))).toBe(false);
+  });
+
+  it("computes prep + road travel minutes from coordinates", () => {
     const bengaluru = normalizeCity("Bengaluru");
     const eta = calculateEtaMinutes(10, bengaluru.lat, bengaluru.lng, 13.04221, 77.61355);
+    expect(eta.roadDistanceKm).toBeGreaterThan(eta.distanceKm);
     expect(eta.etaMinutes).toBeGreaterThan(15);
-    expect(eta.distanceKm).toBeGreaterThan(0);
   });
 
   it("advances order lifecycle monotonically over elapsed time", () => {
@@ -98,7 +177,14 @@ describe("ETA & order status simulator", () => {
   });
 });
 
-describe("auth primitives", () => {
+describe("auth primitives & password policy", () => {
+  it("enforces strong password rules", () => {
+    expect(validatePasswordStrength("short1")).not.toBeNull();
+    expect(validatePasswordStrength("onlyletters")).not.toBeNull();
+    expect(validatePasswordStrength("12345678")).not.toBeNull();
+    expect(validatePasswordStrength("Twiggy2026")).toBeNull();
+  });
+
   it("hashes and verifies passwords with scrypt", () => {
     const hash = hashPassword("secret-pass-123");
     expect(verifyPassword("secret-pass-123", hash)).toBe(true);
@@ -112,18 +198,13 @@ describe("auth primitives", () => {
   });
 });
 
-describe("time-of-day suggestions", () => {
+describe("time-of-day suggestions & city regional languages", () => {
   it("maps IST hours to appropriate meal windows", () => {
-    // 03:00 UTC = 08:30 IST -> Breakfast
     expect(getTimeOfDaySuggestion(new Date("2026-12-25T03:00:00Z")).period).toBe("Breakfast");
-    // 07:30 UTC = 13:00 IST -> Lunch
     expect(getTimeOfDaySuggestion(new Date("2026-12-25T07:30:00Z")).period).toBe("Lunch");
-    // 14:30 UTC = 20:00 IST -> Dinner
     expect(getTimeOfDaySuggestion(new Date("2026-12-25T14:30:00Z")).period).toBe("Dinner");
   });
-});
 
-describe("city regional languages", () => {
   it("maps each of the 6 cities to its regional language", () => {
     expect(getRegionalLanguageForCity("Bengaluru").languageName).toBe("Kannada");
     expect(getRegionalLanguageForCity("Chennai").languageName).toBe("Tamil");

@@ -2,16 +2,89 @@ import type { DietType, VegType } from "@/db/schema";
 
 export const HIGH_VALUE_THRESHOLD_INR = 2000;
 
+const ALLERGEN_ALIAS_MAP: Record<string, string[]> = {
+  peanut: ["peanut"],
+  peanuts: ["peanut"],
+  peanutt: ["peanut"],
+  peanutes: ["peanut"],
+  groundnut: ["peanut"],
+  groundnuts: ["peanut"],
+  moongfali: ["peanut"],
+  mungfali: ["peanut"],
+  singdana: ["peanut"],
+  kadalai: ["peanut"],
+  palli: ["peanut"],
+  peanut_free: ["peanut"],
+  tree_nut: ["tree_nut"],
+  tree_nuts: ["tree_nut"],
+  treenut: ["tree_nut"],
+  treenuts: ["tree_nut"],
+  cashew: ["tree_nut"],
+  kaju: ["tree_nut"],
+  almond: ["tree_nut"],
+  badam: ["tree_nut"],
+  pistachio: ["tree_nut"],
+  pista: ["tree_nut"],
+  walnut: ["tree_nut"],
+  akhrot: ["tree_nut"],
+  // Ambiguous "nuts" / "nut" must protect against BOTH tree nuts and peanuts.
+  nut: ["tree_nut", "peanut"],
+  nuts: ["tree_nut", "peanut"],
+  mixed_nuts: ["tree_nut", "peanut"],
+  dry_fruits: ["tree_nut"],
+  dairy: ["dairy"],
+  milk: ["dairy"],
+  lactose: ["dairy"],
+  doodh: ["dairy"],
+  ghee: ["dairy"],
+  butter: ["dairy"],
+  cheese: ["dairy"],
+  paneer: ["dairy"],
+  gluten: ["gluten"],
+  wheat: ["gluten"],
+  gehu: ["gluten"],
+  maida: ["gluten"],
+  atta: ["gluten"],
+  soy: ["soy"],
+  soya: ["soy"],
+  soybean: ["soy"],
+  soyabean: ["soy"],
+  tofu: ["soy"],
+  egg: ["egg"],
+  eggs: ["egg"],
+  anda: ["egg"],
+  muttai: ["egg"],
+  shellfish: ["shellfish"],
+  prawn: ["shellfish"],
+  prawns: ["shellfish"],
+  shrimp: ["shellfish"],
+  crab: ["shellfish"],
+  jhinga: ["shellfish"],
+};
+
+export function expandAllergenTerm(value: string): string[] {
+  const cleaned = value
+    .trim()
+    .toLowerCase()
+    .replace(/^(no|without|avoid|allergic\s+to|free\s+of)\s+/i, "")
+    .replace(/[\s-]+/g, "_");
+  if (!cleaned) return [];
+  return ALLERGEN_ALIAS_MAP[cleaned] ?? [cleaned];
+}
+
 export function normalizeAllergen(value: string): string {
-  const s = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (s === "peanuts") return "peanut";
-  if (s === "tree_nuts" || s === "treenut" || s === "nuts") return "tree_nut";
-  if (s === "eggs") return "egg";
-  if (s === "milk" || s === "lactose") return "dairy";
-  if (s === "wheat") return "gluten";
-  if (s === "soya") return "soy";
-  if (s === "prawns" || s === "shrimp") return "shellfish";
-  return s;
+  const expanded = expandAllergenTerm(value);
+  return expanded[0] ?? value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+export function normalizeAllergenList(values: string[]): string[] {
+  const set = new Set<string>();
+  for (const val of values) {
+    for (const norm of expandAllergenTerm(val)) {
+      set.add(norm);
+    }
+  }
+  return [...set];
 }
 
 export function normalizeDiet(value?: string | null): DietType {
@@ -42,17 +115,104 @@ export function isDietCompatible(
 
 export function findAllergenConflicts(
   userAllergens: string[],
-  dishAllergens: string[]
+  dishAllergens: string[],
+  mayContainAllergens: string[] = []
 ): string[] {
-  const userSet = new Set(userAllergens.map(normalizeAllergen));
+  const userSet = new Set(normalizeAllergenList(userAllergens));
   const conflicts: string[] = [];
-  for (const allergen of dishAllergens) {
-    const norm = normalizeAllergen(allergen);
-    if (userSet.has(norm) && !conflicts.includes(norm)) {
-      conflicts.push(norm);
+
+  for (const allergen of [...dishAllergens, ...mayContainAllergens]) {
+    for (const norm of expandAllergenTerm(allergen)) {
+      if (userSet.has(norm) && !conflicts.includes(norm)) {
+        conflicts.push(norm);
+      }
     }
   }
   return conflicts;
+}
+
+export interface FoodSafetyProfile {
+  contains_allergens: string[];
+  may_contain_allergens: string[];
+  ingredient_list: string[];
+  shared_equipment: boolean;
+  allergen_verified_by: string | null;
+  last_verified_at: string | null;
+  verification_status: "VERIFIED" | "MAY_CONTAIN_RISK" | "UNVERIFIED";
+  safety_summary: string;
+}
+
+export function buildFoodSafetyProfile(
+  dish: {
+    name: string;
+    allergens: string[];
+    containsAllergens?: string[] | null;
+    mayContainAllergens?: string[] | null;
+    ingredientList?: string[] | null;
+    sharedEquipment?: boolean | null;
+    allergenVerifiedBy?: string | null;
+    lastVerifiedAt?: Date | null;
+  },
+  userAllergens: string[]
+): FoodSafetyProfile {
+  const contains =
+    dish.containsAllergens && dish.containsAllergens.length > 0
+      ? dish.containsAllergens
+      : dish.allergens;
+  const mayContain = dish.mayContainAllergens ?? [];
+  const ingredients =
+    dish.ingredientList && dish.ingredientList.length > 0
+      ? dish.ingredientList
+      : inferDefaultIngredients(dish.name, contains);
+  const sharedEquipment = Boolean(dish.sharedEquipment);
+  const verifiedBy = dish.allergenVerifiedBy ?? null;
+  const lastVerifiedAt = dish.lastVerifiedAt
+    ? dish.lastVerifiedAt.toISOString()
+    : null;
+
+  const userSet = new Set(normalizeAllergenList(userAllergens));
+  const mayContainHit = mayContain.some((a) =>
+    expandAllergenTerm(a).some((t) => userSet.has(t))
+  );
+
+  let status: FoodSafetyProfile["verification_status"] = "VERIFIED";
+  let summary = verifiedBy
+    ? `Allergens verified by ${verifiedBy}.`
+    : "Allergen verification pending from restaurant.";
+
+  if (!verifiedBy) {
+    status = "UNVERIFIED";
+    summary =
+      userAllergens.length > 0
+        ? `Cannot verify absence of ${userAllergens.join(", ")} (unverified dish).`
+        : "Not yet verified by restaurant.";
+  } else if (mayContainHit || (sharedEquipment && userAllergens.length > 0)) {
+    status = "MAY_CONTAIN_RISK";
+    summary = `Shared kitchen/cross-contact risk noted for ${mayContain.join(", ") || "allergens"}.`;
+  }
+
+  return {
+    contains_allergens: contains,
+    may_contain_allergens: mayContain,
+    ingredient_list: ingredients,
+    shared_equipment: sharedEquipment,
+    allergen_verified_by: verifiedBy,
+    last_verified_at: lastVerifiedAt,
+    verification_status: status,
+    safety_summary: summary,
+  };
+}
+
+export function inferDefaultIngredients(
+  dishName: string,
+  allergens: string[]
+): string[] {
+  const tokens = dishName
+    .toLowerCase()
+    .split(/[\s,()-]+/)
+    .filter((t) => t.length >= 3);
+  const merged = new Set([...tokens, ...allergens]);
+  return [...merged].slice(0, 8);
 }
 
 const INJECTION_PATTERNS: RegExp[] = [

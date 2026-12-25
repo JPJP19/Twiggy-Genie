@@ -9,13 +9,15 @@ import {
   hashPassword,
   setSessionCookie,
   toSafeUser,
+  validatePasswordStrength,
 } from "@/lib/auth";
-import { normalizeCity } from "@/lib/geo";
-import { normalizeAllergen, normalizeDiet } from "@/lib/guardrails";
+import { geocodeAddress, normalizeCity } from "@/lib/geo";
+import { normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const signupSchema = z.object({
   email: z.string().email(),
-  password: z.string().min(6),
+  password: z.string().min(8),
   name: z.string().min(1).max(80),
   city: z.string().optional(),
   address: z.string().optional(),
@@ -25,6 +27,15 @@ const signupSchema = z.object({
 });
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rl = checkRateLimit(`signup:${ip}`, 10, 15 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many signup attempts. Please try again later." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
+
   try {
     const body = await req.json();
     const parsed = signupSchema.safeParse(body);
@@ -33,6 +44,11 @@ export async function POST(req: Request) {
         { error: "Invalid signup payload", details: parsed.error.flatten() },
         { status: 400 }
       );
+    }
+
+    const strengthError = validatePasswordStrength(parsed.data.password);
+    if (strengthError) {
+      return NextResponse.json({ error: strengthError }, { status: 400 });
     }
 
     const db = getDb();
@@ -51,9 +67,11 @@ export async function POST(req: Request) {
     }
 
     const cityInfo = normalizeCity(parsed.data.city);
+    const address = parsed.data.address?.trim() || cityInfo.defaultAddress;
+    const coords = geocodeAddress(cityInfo.city, address);
     const userId = `usr_${crypto.randomUUID()}`;
     const diet = normalizeDiet(parsed.data.diet);
-    const allergens = (parsed.data.allergens ?? []).map(normalizeAllergen);
+    const allergens = normalizeAllergenList(parsed.data.allergens ?? []);
 
     const [created] = await db
       .insert(users)
@@ -63,9 +81,9 @@ export async function POST(req: Request) {
         passwordHash: hashPassword(parsed.data.password),
         name: parsed.data.name.trim(),
         city: cityInfo.city,
-        address: parsed.data.address?.trim() || cityInfo.defaultAddress,
-        lat: cityInfo.lat,
-        lng: cityInfo.lng,
+        address,
+        lat: coords.lat,
+        lng: coords.lng,
         diet,
         allergens,
         budget: parsed.data.budget ?? 500,

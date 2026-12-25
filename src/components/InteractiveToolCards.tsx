@@ -6,14 +6,16 @@ import {
   Check,
   Clock,
   Flame,
+  Info,
   MapPin,
   Plus,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Store,
 } from "lucide-react";
 import type { DietType } from "@/db/schema";
-import { isDietCompatible } from "@/lib/guardrails";
+import { isDietCompatible, type FoodSafetyProfile } from "@/lib/guardrails";
 import type { CartData } from "./CartSidebar";
 import { LiveOrderCard } from "./LiveOrderCard";
 
@@ -28,6 +30,7 @@ interface DishResult {
   eta_minutes: number;
   rating: number;
   safe_for_user?: boolean;
+  food_safety?: FoodSafetyProfile;
 }
 
 interface RestaurantResult {
@@ -38,9 +41,12 @@ interface RestaurantResult {
   description: string;
   rating: number;
   open_hours: string;
+  within_open_hours?: boolean;
   is_open: boolean;
   price_band: number;
   distance_km?: number;
+  road_distance_km?: number;
+  traffic_condition?: "peak" | "normal";
   estimated_eta_minutes?: number;
   matching_dishes?: DishResult[];
 }
@@ -55,6 +61,11 @@ interface PreviewResult {
     quantity: number;
     line_total: number;
   }[];
+  subtotal_amount?: number;
+  delivery_fee?: number;
+  platform_fee?: number;
+  gst_amount?: number;
+  discount_amount?: number;
   total_amount: number;
   eta_minutes: number;
   delivery_address: string;
@@ -69,6 +80,21 @@ interface PlacedOrderResult {
   restaurant_name?: string;
   total_amount: number;
   eta_minutes: number;
+}
+
+interface SubstitutionAlt {
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  price: number;
+  eta_minutes: number;
+  rating: number;
+  food_safety?: FoodSafetyProfile;
 }
 
 export function InteractiveToolCards({
@@ -88,6 +114,7 @@ export function InteractiveToolCards({
 }) {
   const [addingId, setAddingId] = useState<string | null>(null);
   const [justAddedIds, setJustAddedIds] = useState<Record<string, boolean>>({});
+  const [openSafetyIds, setOpenSafetyIds] = useState<Record<string, boolean>>({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [highValueChecks, setHighValueChecks] = useState<Record<string, boolean>>({});
   const [placingId, setPlacingId] = useState<string | null>(null);
@@ -155,14 +182,31 @@ export function InteractiveToolCards({
     setPlacingId(preview.confirmation_id);
     setActionError(null);
     try {
+      if (preview.requires_high_value_confirm) {
+        if (!highValueChecks[preview.confirmation_id]) {
+          setActionError("Please confirm the high-value total above ₹2,000.");
+          return;
+        }
+        const approveRes = await fetch(
+          `/api/orders/preview/${encodeURIComponent(preview.confirmation_id)}/approve`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ expected_total: preview.total_amount }),
+          }
+        );
+        if (!approveRes.ok) {
+          const d = await approveRes.json().catch(() => ({}));
+          setActionError(d.message || "Could not record high-value consent.");
+          return;
+        }
+      }
+
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           confirmation_id: preview.confirmation_id,
-          high_value_confirmed: preview.requires_high_value_confirm
-            ? Boolean(highValueChecks[preview.confirmation_id])
-            : undefined,
         }),
       });
       const data = await res.json();
@@ -180,9 +224,13 @@ export function InteractiveToolCards({
     }
   }
 
-  function renderDishRow(dish: DishResult, restaurant: RestaurantResult) {
+  function renderDishRow(
+    dish: DishResult,
+    restaurant: Pick<RestaurantResult, "id" | "is_open">
+  ) {
     const qtyInCart = cartQtyMap.get(dish.id) ?? 0;
     const isJustAdded = justAddedIds[dish.id];
+    const safetyOpen = Boolean(openSafetyIds[dish.id]);
     const disabled =
       !restaurant.is_open ||
       addingId === dish.id ||
@@ -191,76 +239,122 @@ export function InteractiveToolCards({
     return (
       <div
         key={dish.id}
-        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2"
+        className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 space-y-1.5"
       >
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={`inline-block h-2.5 w-2.5 shrink-0 rounded-xs border ${
-                dish.veg_type === "veg"
-                  ? "border-emerald-600 bg-emerald-500"
-                  : dish.veg_type === "egg"
-                    ? "border-amber-600 bg-amber-500"
-                    : "border-rose-600 bg-rose-500"
-              }`}
-            />
-            <span className="text-xs font-semibold text-slate-900">
-              {dish.name}
-            </span>
-            {dish.jain_friendly && (
-              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                Jain
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-block h-2.5 w-2.5 shrink-0 rounded-xs border ${
+                  dish.veg_type === "veg"
+                    ? "border-emerald-600 bg-emerald-500"
+                    : dish.veg_type === "egg"
+                      ? "border-amber-600 bg-amber-500"
+                      : "border-rose-600 bg-rose-500"
+                }`}
+              />
+              <span className="text-xs font-semibold text-slate-900">
+                {dish.name}
               </span>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-            <span className="font-semibold text-slate-800">₹{dish.price}</span>
-            <span className="inline-flex items-center gap-0.5">
-              <Clock className="h-3 w-3" />
-              {dish.eta_minutes}m
-            </span>
-            <span className="inline-flex items-center gap-0.5">
-              <Flame className="h-3 w-3 text-orange-500" />
-              {dish.spice_level}/5
-            </span>
-            <span className="inline-flex items-center gap-0.5">
-              <Star className="h-3 w-3 text-amber-500" />
-              {dish.rating}
-            </span>
-            {dish.allergens.length > 0 && (
-              <span className="text-[10px] text-slate-400">
-                Contains: {dish.allergens.join(", ")}
+              {dish.jain_friendly && (
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                  Jain
+                </span>
+              )}
+              {dish.food_safety && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenSafetyIds((p) => ({ ...p, [dish.id]: !p[dish.id] }))
+                  }
+                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    dish.food_safety.verification_status === "VERIFIED"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {dish.food_safety.verification_status === "VERIFIED" ? (
+                    <ShieldCheck className="h-3 w-3" />
+                  ) : (
+                    <Info className="h-3 w-3" />
+                  )}
+                  Safety
+                </button>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+              <span className="font-semibold text-slate-800">₹{dish.price}</span>
+              <span className="inline-flex items-center gap-0.5">
+                <Clock className="h-3 w-3" />
+                {dish.eta_minutes}m
               </span>
-            )}
+              <span className="inline-flex items-center gap-0.5">
+                <Flame className="h-3 w-3 text-orange-500" />
+                {dish.spice_level}/5
+              </span>
+              <span className="inline-flex items-center gap-0.5">
+                <Star className="h-3 w-3 text-amber-500" />
+                {dish.rating}
+              </span>
+              {dish.allergens.length > 0 && (
+                <span className="text-[10px] text-slate-400">
+                  Contains: {dish.allergens.join(", ")}
+                </span>
+              )}
+            </div>
           </div>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => handleAddDish(dish.id, restaurant.id)}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              !restaurant.is_open
+                ? "bg-slate-100 text-slate-400 cursor-not-allowed"
+                : isJustAdded
+                  ? "bg-emerald-600 text-white"
+                  : "bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-600 hover:text-white"
+            }`}
+          >
+            {!restaurant.is_open ? (
+              "Closed"
+            ) : isJustAdded ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                Added
+              </>
+            ) : (
+              <>
+                <Plus className="h-3.5 w-3.5" />
+                {qtyInCart > 0 ? `Add (${qtyInCart})` : "Add"}
+              </>
+            )}
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => handleAddDish(dish.id, restaurant.id)}
-          className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-            !restaurant.is_open
-              ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-              : isJustAdded
-                ? "bg-emerald-600 text-white"
-                : "bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-600 hover:text-white"
-          }`}
-        >
-          {!restaurant.is_open ? (
-            "Closed"
-          ) : isJustAdded ? (
-            <>
-              <Check className="h-3.5 w-3.5" />
-              Added
-            </>
-          ) : (
-            <>
-              <Plus className="h-3.5 w-3.5" />
-              {qtyInCart > 0 ? `Add (${qtyInCart})` : "Add"}
-            </>
-          )}
-        </button>
+        {safetyOpen && dish.food_safety && (
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600 space-y-0.5">
+            <div>
+              <strong>Ingredients:</strong>{" "}
+              {dish.food_safety.ingredient_list.join(", ") || "Not listed"}
+            </div>
+            <div>
+              <strong>Contains allergens:</strong>{" "}
+              {dish.food_safety.contains_allergens.join(", ") || "None declared"}
+              {dish.food_safety.may_contain_allergens.length > 0
+                ? ` • May contain: ${dish.food_safety.may_contain_allergens.join(", ")}`
+                : ""}
+            </div>
+            <div>
+              <strong>Shared equipment:</strong>{" "}
+              {dish.food_safety.shared_equipment ? "Yes (shared fryer/utensils)" : "No"}
+              {" • "}
+              <strong>Verified by:</strong>{" "}
+              {dish.food_safety.allergen_verified_by || "Unverified"}
+            </div>
+            <div className="text-slate-500">{dish.food_safety.safety_summary}</div>
+          </div>
+        )}
       </div>
     );
   }
@@ -336,9 +430,9 @@ export function InteractiveToolCards({
                         <span>• ★ {rest.rating}</span>
                         <span>• {"₹".repeat(Math.max(1, rest.price_band || 1))}</span>
                         <span>• {rest.open_hours}</span>
-                        {typeof rest.distance_km === "number" && (
+                        {typeof rest.road_distance_km === "number" && (
                           <span className="inline-flex items-center gap-0.5">
-                            • <MapPin className="h-3 w-3" /> {rest.distance_km} km
+                            • <MapPin className="h-3 w-3" /> {rest.road_distance_km} km road
                           </span>
                         )}
                       </div>
@@ -438,6 +532,43 @@ export function InteractiveToolCards({
         }
 
         if (
+          inv.toolName === "suggest_substitutions" &&
+          Array.isArray(res.alternatives) &&
+          res.alternatives.length > 0
+        ) {
+          const alts = res.alternatives as SubstitutionAlt[];
+          return (
+            <div
+              key={inv.toolCallId}
+              className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2"
+            >
+              <div className="text-xs font-semibold text-amber-900">
+                Safe Alternatives ({alts.length})
+              </div>
+              <div className="space-y-1.5">
+                {alts.map((alt) =>
+                  renderDishRow(
+                    {
+                      id: alt.dish_id,
+                      name: `${alt.name} (${alt.restaurant_name})`,
+                      veg_type: alt.veg_type,
+                      jain_friendly: alt.jain_friendly,
+                      spice_level: alt.spice_level,
+                      allergens: alt.food_safety?.contains_allergens ?? [],
+                      price: alt.price,
+                      eta_minutes: alt.eta_minutes,
+                      rating: alt.rating,
+                      food_safety: alt.food_safety,
+                    },
+                    { id: alt.restaurant_id, is_open: true }
+                  )
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        if (
           inv.toolName === "preview_order" &&
           typeof res.confirmation_id === "string"
         ) {
@@ -468,7 +599,7 @@ export function InteractiveToolCards({
               className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2 text-xs"
             >
               <div className="flex items-center justify-between font-bold text-slate-900">
-                <span>Order Preview • {preview.restaurant?.name}</span>
+                <span>Order Quote • {preview.restaurant?.name}</span>
                 <span>₹{preview.total_amount}</span>
               </div>
               <div className="space-y-1 text-[11px] text-slate-700">
@@ -483,6 +614,18 @@ export function InteractiveToolCards({
                     <span>₹{item.line_total}</span>
                   </div>
                 ))}
+                {typeof preview.subtotal_amount === "number" && (
+                  <div className="border-t border-orange-200/70 pt-1 text-[10px] text-slate-600 flex flex-wrap gap-2">
+                    <span>Subtotal ₹{preview.subtotal_amount}</span>
+                    <span>• Delivery ₹{preview.delivery_fee ?? 0}</span>
+                    <span>• Fee+GST ₹{(preview.platform_fee ?? 0) + (preview.gst_amount ?? 0)}</span>
+                    {(preview.discount_amount ?? 0) > 0 && (
+                      <span className="text-emerald-700">
+                        • Discount -₹{preview.discount_amount}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="text-[11px] text-slate-500">
                 Deliver to: {preview.delivery_address} • ETA ~
