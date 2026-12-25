@@ -479,7 +479,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
       </header>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-[11px] text-slate-600">
-        <span className="font-semibold text-slate-700">Intent Constraints:</span>
+        <span className="font-semibold text-slate-700">Active Preferences:</span>
         <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
           Diet: <strong>{user.diet}</strong>
         </span>
@@ -494,9 +494,6 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         </span>
         <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
           City: <strong>{user.city}</strong>
-        </span>
-        <span className="rounded bg-emerald-50 px-2 py-0.5 border border-emerald-200 text-emerald-700 font-medium">
-          Pre/Post Hooks + ₹2,000 Gate Active
         </span>
       </div>
 
