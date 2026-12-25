@@ -10,7 +10,12 @@ import {
   restaurants,
 } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
-import { calculateOrderFees, CommerceError, viewCart } from "@/lib/commerce";
+import {
+  calculateOrderFees,
+  CommerceError,
+  isRestaurantOpenForOrdering,
+  viewCart,
+} from "@/lib/commerce";
 import { findAllergenConflicts, isDietCompatible } from "@/lib/guardrails";
 
 export async function POST(
@@ -94,9 +99,10 @@ export async function POST(
         { restaurantId: string; quantity: number }
       >();
       const participantTotals = new Map<string, number>();
+      const participantBudgets = new Map<string, number>();
 
       for (const { item, dish, restaurant } of items) {
-        if (!restaurant.isOpen) {
+        if (!isRestaurantOpenForOrdering(restaurant)) {
           throw new CommerceError(
             "RESTAURANT_CLOSED",
             `${restaurant.name} is closed and cannot fulfill this group order.`,
@@ -113,7 +119,8 @@ export async function POST(
         const conflicts = findAllergenConflicts(
           item.participantAllergens ?? [],
           dish.allergens,
-          dish.mayContainAllergens
+          dish.mayContainAllergens,
+          dish.sharedEquipment
         );
         if (conflicts.length > 0) {
           throw new CommerceError(
@@ -129,11 +136,23 @@ export async function POST(
           quantity: (prev?.quantity ?? 0) + item.quantity,
         });
 
-        participantTotals.set(
-          item.contributorName,
+        const nextSpend =
           (participantTotals.get(item.contributorName) ?? 0) +
-            dish.price * item.quantity
-        );
+          dish.price * item.quantity;
+        participantTotals.set(item.contributorName, nextSpend);
+
+        if (typeof item.participantBudget === "number" && item.participantBudget > 0) {
+          const prevCap = participantBudgets.get(item.contributorName);
+          const cap = prevCap ? Math.min(prevCap, item.participantBudget) : item.participantBudget;
+          participantBudgets.set(item.contributorName, cap);
+          if (nextSpend > cap) {
+            throw new CommerceError(
+              "PARTICIPANT_BUDGET_EXCEEDED",
+              `${item.contributorName}'s group items (₹${nextSpend}) exceed their ₹${cap} budget.`,
+              400
+            );
+          }
+        }
       }
 
       await tx.delete(cartItems).where(eq(cartItems.userId, user.id));

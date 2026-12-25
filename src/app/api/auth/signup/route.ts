@@ -5,7 +5,6 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import {
-  createBearerToken,
   hashPassword,
   setSessionCookie,
   toSafeUser,
@@ -28,7 +27,7 @@ const signupSchema = z.object({
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`signup:${ip}`, 10, 15 * 60 * 1000);
+  const rl = await checkRateLimit(`signup:${ip}`, 10, 15 * 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many signup attempts. Please try again later." },
@@ -92,12 +91,8 @@ export async function POST(req: Request) {
       .returning();
 
     await setSessionCookie(userId);
-    const mcpToken = await createBearerToken(userId, "web-signup");
 
-    return NextResponse.json(
-      { user: toSafeUser(created), mcp_token: mcpToken },
-      { status: 201 }
-    );
+    return NextResponse.json({ user: toSafeUser(created) }, { status: 201 });
   } catch (error) {
     console.error("Signup error:", error);
     return NextResponse.json(

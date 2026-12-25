@@ -4,22 +4,31 @@ Twiggy Genie is a food-delivery backend, remote MCP server, and conversational o
 
 ## Components
 
-- **Commerce API (`/api/*`)**: User auth & profiles, restaurant/dish filtering with Haversine distance-based ETA, cart management, and a deterministic order lifecycle simulator (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`).
-- **Remote MCP Server (`/mcp`)**: Stateless Streamable HTTP MCP endpoint authenticated per user via `Authorization: Bearer <token>`, exposing 8 typed tools with Zod input/output schemas.
-- **Genie Web App (`/`)**: Streaming chat interface built with LangGraph (`@langchain/langgraph` `StateGraph` with pre-tool and post-tool hooks) + Gemini (`@langchain/google-genai`), Markdown message rendering, collapsible tool-call traces, live cart sidebar, SSE order tracking inside chat, English default with per-city regional languages (Kannada, Tamil, Telugu, Marathi, Hindi) + Hinglish, browser voice input/output, time-of-day meal suggestions, and shareable group orders (`/group/[id]`).
+- **Commerce API (`/api/*`)**: User auth & profiles, restaurant/dish filtering with heuristic distance-based ETA estimates (`isEstimate: true`), cart management, and a deterministic order lifecycle simulator (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`).
+- **Remote MCP Server (`/mcp`)**: Stateless Streamable HTTP MCP endpoint authenticated per user via `Authorization: Bearer <token>` with enforced `mcp:read` / `mcp:write` scopes, exposing the **8 core contract tools** plus **2 extension tools** with Zod input/output schemas.
+- **Genie Web App (`/`)**: Streaming chat interface built with LangGraph (`@langchain/langgraph` `StateGraph` with pre-tool and post-tool hooks + server-recorded order consent) + Gemini (`@langchain/google-genai`), Markdown message rendering, collapsible tool-call traces, live cart sidebar, SSE simulated order tracking inside chat, English default with per-city regional languages + Hinglish, browser voice input/output, time-of-day suggestions, photo-assisted dish discovery, shareable group orders (`/group/[id]`), and payment-only split links (`/split/[id]`).
 
 ## MCP Tools
 
-1. `search_restaurants` — SQL-filtered search by city, cuisine, dish keyword, veg/Jain-only, max price, price band, rating, spice range, open status, and road-distance ETA (`prep_minutes + traffic-aware travel_minutes`).
-2. `get_menu` — Fetch restaurant metadata and dishes strictly filtered against the authenticated user's diet and allergens, including full Food Safety Profiles.
-3. `suggest_substitutions` — Recommend safe alternative dishes matching the user's diet, allergens, and price range when an item is unavailable or conflicts with restrictions.
-4. `add_to_cart` — Atomically add, set quantity, swap, or remove dishes; enforces open-restaurant, allergen (including cross-contact & `nuts`/`groundnut` variants), and diet guardrails in code.
-5. `view_cart` — Inspect current items, itemized fee breakdown (subtotal, delivery, platform, GST, discount, total payable), ETA, and budget flags.
-6. `preview_order` — Validates cart safety and issues an immutable, address-bound quote (`confirmation_id`).
-7. `approve_high_value_quote` — Records server-verified user consent on quotes exceeding ₹2,000 before `place_order`.
-8. `place_order` — Atomically consumes the quote inside a DB transaction verifying address match, cart hash, safety, and high-value approval.
-9. `track_order` — Returns simulated kitchen & courier demo lifecycle status and timeline.
-10. `cancel_order` — Atomically cancels an active order prior to delivery.
+### Core Contract Tools (8)
+1. `search_restaurants` — SQL-filtered search by city, cuisine, dish keyword, veg/Jain-only, max price, price band, rating, spice range (`0–5`, where `0 = non-spicy`), open status, and heuristic ETA estimates.
+2. `get_menu` — Fetch restaurant metadata and dishes strictly filtered against the authenticated user's diet, declared allergens, and shared-equipment rules (unverified dataset metadata is labeled `UNVERIFIED`).
+3. `add_to_cart` — Atomically add, set quantity, swap, or remove dishes; enforces open-restaurant, allergen (including `nuts`/`groundnut` aliases, `may_contain_allergens`, and `shared_equipment`), and diet guardrails in code (`mcp:write`).
+4. `view_cart` — Inspect current items, itemized fee breakdown (subtotal, delivery, platform, GST, discount, total payable), heuristic ETA, and budget flags.
+5. `preview_order` — Validates cart safety and issues an immutable, address-bound quote (`confirmation_id`) (`mcp:write`).
+6. `place_order` — Atomically consumes the quote inside a DB transaction verifying address match, cart hash, safety, and high-value approval (`mcp:write`).
+7. `track_order` — Returns simulated kitchen & courier demo lifecycle status and timeline.
+8. `cancel_order` — Atomically cancels an active order prior to delivery (`mcp:write`).
+
+### Additional Extension Tools (2)
+9. `suggest_substitutions` — Recommend safe alternative dishes matching the user's diet, allergens, and price range when an item is unavailable or conflicts with restrictions.
+10. `approve_high_value_quote` — Records server-verified user consent on quotes exceeding ₹2,000 before `place_order` (`mcp:write`).
+
+## Simulated vs. Live Components
+
+- **Real / DB-backed:** PostgreSQL auth & session cookies, scoped bearer tokens, diet/allergen/budget guardrails, atomic quotes & order placement, group order row locks & per-participant budgets, persistent chat + photo conversations, and DB-backed rate limiting (`rate_limits`).
+- **Demo / Simulated / Heuristic:** Order status progression (`computeSimulatedStatus`), split-payment link settlement (no real payment gateway), locality lookup + hash-offset coordinates (`geocodeAddress`), heuristic ETA estimation (`calculateEtaMinutes`), time-of-day meal prompts (no external weather API), photo-assisted keyword discovery, and unverified catalogue allergen metadata (the supplied dataset does not provide restaurant-verified ingredient lists or cross-contact audits).
+- **Opening Hours & Spice Range:** `spice_level` spans `0–5` (`0 = non-spicy`, `1–5 = mild to extra spicy`; 430 dataset dishes have `spice_level: 0`). Restaurant `is_open` is enforced on every ordering & group route; set `ENFORCE_OPEN_HOURS=true` in `.env.local` to also enforce IST `open_hours` wall-clock windows on every route.
 
 ## Getting a Test Token
 
@@ -112,9 +121,9 @@ Demo credentials seeded by `npm run db:seed`:
 
 ### Eval Results
 
-Evaluated against all 40 intents in `twiggy_genie_v1/intents.json` end-to-end via LangGraph (`StateGraph` with pre/post tool hooks) + `gemini-3.5-flash-lite` against Neon PostgreSQL (priced at `\$0.075 / 1M` input tokens, `\$0.30 / 1M` output tokens; paced at 7.5s for free-tier 15 RPM):
+Baseline evaluation (`eval-report.json`) ran all 40 intents in `twiggy_genie_v1/intents.json` via LangGraph + `gemini-3.5-flash-lite` against Neon PostgreSQL (priced at `\$0.075 / 1M` input tokens, `\$0.30 / 1M` output tokens):
 
-| Metric | Value |
+| Metric | Baseline (40-intent run) |
 | --- | --- |
 | Intents Evaluated | 40 |
 | Passed | 40 (100%) |
@@ -125,3 +134,7 @@ Evaluated against all 40 intents in `twiggy_genie_v1/intents.json` end-to-end vi
 | Total Prompt Tokens | 876,632 |
 | Total Completion Tokens | 7,627 |
 | Estimated Total Cost | \$0.06804 |
+
+After hardening `scripts/run-evals.ts` (validating returned search/menu dishes, DB profile/address immutability, DB order count, clarification relevance, and adding a multi-turn E2E checkout journey):
+- Run 1 passed `#1–#33` consecutively (`0` violations) before `#34` hit a LangGraph 40-step loop on a zero-match query; a 6-tool-turn cap (`toolTurnCount`) was added in `src/lib/genie-langgraph.ts`.
+- Run 2 passed `#1–#5` with the cap enabled before exhausting the Google AI Studio Free Tier daily cap (`500` requests/day on `gemini-3.5-flash-lite`). Re-run `npm run eval` once daily quota resets or with a paid API key to regenerate `eval-report.json` with the full 40 + multi-turn run.

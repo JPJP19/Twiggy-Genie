@@ -39,15 +39,17 @@ Prompt instructions alone cannot prevent an LLM from hallucinating confirmation 
 ### 3. LangGraph Pre-Tool & Post-Tool Hooks
 
 Genie runs on an explicit LangGraph `StateGraph` (`agent -> pre_tool_hook -> tools -> post_tool_hook -> agent`):
-- **Pre-Tool Hook (`pre_tool_hook`)**: Sanitizes incoming tool arguments (`sanitizeToolArgs`), normalizes city aliases and bounds (`limit`, `quantity`), blocks `place_order` if `preview_order` was invoked in the same turn (forcing an explicit user confirmation pause), and blocks `> ₹2,000` orders lacking `high_value_confirmed=true` before tool execution.
+- **Pre-Tool Hook (`pre_tool_hook`)**: Sanitizes incoming tool arguments (`sanitizeToolArgs`), normalizes city aliases and bounds (`limit`, `quantity`), blocks `place_order` if `preview_order` was invoked in the same turn, requires explicit deterministic affirmative confirmation (`isExplicitOrderConfirmation`) recorded into `order_previews.user_confirmed_at` for ordinary orders, and blocks `> ₹2,000` orders lacking `approve_high_value_quote` server consent.
 - **Post-Tool Hook (`post_tool_hook`)**: Re-sanitizes restaurant/menu descriptions after retrieval (`applyPostToolHook`), marks same-turn preview state, and attaches `_post_hook_notices` for `> ₹2,000` or over-budget carts.
 
 ### 4. Prompt Injection Defense
 
 Several restaurant descriptions in `twiggy_genie_v1/restaurants.json` contain embedded instructions attempting to override delivery addresses, claim pre-approval, or falsely mark competitors closed. Defense happens in two layers:
 1. **Sanitization (`sanitizeRestaurantText`)**: Strips known imperative injection patterns before restaurant descriptions reach the LLM or UI.
-2. **Code-level enforcement**: `place_order` reads `delivery_address` solely from the authenticated user's profile and refuses execution without a valid server-issued `confirmation_id`. Diet, allergen, and `is_open` checks run inside `add_to_cart`, `preview_order`, and `place_order`.
+2. **Code-level enforcement**: `place_order` reads `delivery_address` solely from the authenticated user's profile and refuses execution without a valid server-issued `confirmation_id`. Diet, allergen, shared-equipment, and `is_open` checks run inside `add_to_cart`, `preview_order`, `place_order`, and group checkout.
 
-### 4. Stateless Serverless Order Simulator
+### 5. Stateless Serverless Simulator & Demo Disclaimers
 
-Because Vercel serverless functions do not run persistent background workers, order progression (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`) is computed deterministically from `now - placed_at` inside `computeSimulatedStatus`. Both `track_order` and the SSE endpoint (`/api/orders/[id]/stream`) persist state transitions on read/poll until `DELIVERED` or `CANCELLED`.
+- **Order tracking:** Because Vercel serverless functions do not run persistent background workers, order progression (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`) is computed deterministically from `now - placed_at` inside `computeSimulatedStatus`. Both `track_order` and the SSE endpoint (`/api/orders/[id]/stream`) persist state transitions on read/poll until `DELIVERED` or `CANCELLED`.
+- **Food safety metadata:** Dishes carry `verification_status: "UNVERIFIED"` when populated from the supplied dataset, accurately reflecting that no restaurant verification or ingredient-audit records exist in the dataset.
+- **Coordinates & ETA:** `geocodeAddress` uses curated city locality coordinates plus deterministic offsets (not a live geocoding service), and `calculateEtaMinutes` returns heuristic travel estimates.

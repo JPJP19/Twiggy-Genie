@@ -172,6 +172,7 @@ export const orderPreviews = pgTable(
     totalAmount: integer("total_amount").notNull(),
     etaMinutes: integer("eta_minutes").notNull().default(0),
     requiresHighValueConfirm: boolean("requires_high_value_confirm").notNull(),
+    userConfirmedAt: timestamp("user_confirmed_at"),
     highValueApprovedAt: timestamp("high_value_approved_at"),
     highValueApprovedAmount: integer("high_value_approved_amount"),
     safetyValidatedAt: timestamp("safety_validated_at").defaultNow().notNull(),
@@ -298,6 +299,12 @@ export interface SplitShareItem {
   paid: boolean;
   paidAt: string | null;
 }
+
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull().default(1),
+  windowExpiresAt: timestamp("window_expires_at").notNull(),
+});
 
 export const splitLinks = pgTable(
   "split_links",

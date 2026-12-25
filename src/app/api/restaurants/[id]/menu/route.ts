@@ -24,7 +24,6 @@ export async function GET(
       max_price: num("max_price"),
       max_spice: num("max_spice"),
       min_spice: num("min_spice"),
-      include_unsafe: url.searchParams.get("include_unsafe") === "true",
     });
 
     return NextResponse.json(result);

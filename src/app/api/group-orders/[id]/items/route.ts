@@ -10,6 +10,7 @@ import {
   restaurants,
 } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
+import { isRestaurantOpenForOrdering } from "@/lib/commerce";
 import {
   findAllergenConflicts,
   isDietCompatible,
@@ -98,7 +99,7 @@ export async function POST(
       .from(restaurants)
       .where(eq(restaurants.id, dish.restaurantId))
       .limit(1);
-    if (!rest || !rest.isOpen) {
+    if (!rest || !isRestaurantOpenForOrdering(rest)) {
       return NextResponse.json(
         { error: "Selected restaurant is currently closed." },
         { status: 400 }
@@ -120,7 +121,8 @@ export async function POST(
     const conflicts = findAllergenConflicts(
       pAllergens,
       dish.allergens,
-      dish.mayContainAllergens
+      dish.mayContainAllergens,
+      dish.sharedEquipment
     );
     if (conflicts.length > 0) {
       return NextResponse.json(
@@ -132,11 +134,12 @@ export async function POST(
     }
 
     await db.transaction(async (tx) => {
-      // Lock group row to serialize restaurant selection & item insertion.
+      // Acquire row-level lock on group_orders to serialize item insertion & checkout.
       const [locked] = await tx
         .select()
         .from(groupOrders)
         .where(and(eq(groupOrders.id, group.id), eq(groupOrders.status, "OPEN")))
+        .for("update")
         .limit(1);
       if (!locked) {
         throw new Error("GROUP_CLOSED");
@@ -144,6 +147,40 @@ export async function POST(
       if (locked.restaurantId && locked.restaurantId !== rest.id) {
         throw new Error("DIFFERENT_RESTAURANT");
       }
+
+      const contributorKey = parsed.data.contributor_name.trim().toLowerCase();
+      const existingParticipantItems = await tx
+        .select({
+          contributorName: groupOrderItems.contributorName,
+          participantBudget: groupOrderItems.participantBudget,
+          unitPrice: dishes.price,
+          quantity: groupOrderItems.quantity,
+        })
+        .from(groupOrderItems)
+        .innerJoin(dishes, eq(groupOrderItems.dishId, dishes.id))
+        .where(eq(groupOrderItems.groupOrderId, group.id));
+
+      const sameParticipant = existingParticipantItems.filter(
+        (row) => row.contributorName.trim().toLowerCase() === contributorKey
+      );
+      const statedBudgets = sameParticipant
+        .map((r) => r.participantBudget)
+        .filter((b): b is number => typeof b === "number" && b > 0);
+      if (parsed.data.participant_budget) {
+        statedBudgets.push(parsed.data.participant_budget);
+      }
+      if (statedBudgets.length > 0) {
+        const cap = Math.min(...statedBudgets);
+        const currentSpend = sameParticipant.reduce(
+          (sum, r) => sum + r.unitPrice * r.quantity,
+          0
+        );
+        const projectedSpend = currentSpend + dish.price * parsed.data.quantity;
+        if (projectedSpend > cap) {
+          throw new Error(`PARTICIPANT_BUDGET_EXCEEDED:${cap}:${projectedSpend}`);
+        }
+      }
+
       if (!locked.restaurantId) {
         await tx
           .update(groupOrders)
@@ -177,6 +214,15 @@ export async function POST(
           {
             error:
               "All items in a group order must come from the same restaurant.",
+          },
+          { status: 400 }
+        );
+      }
+      if (error.message.startsWith("PARTICIPANT_BUDGET_EXCEEDED:")) {
+        const [, cap, projected] = error.message.split(":");
+        return NextResponse.json(
+          {
+            error: `Adding this item brings the participant's total to ₹${projected}, exceeding their ₹${cap} budget.`,
           },
           { status: 400 }
         );
@@ -253,7 +299,7 @@ export async function PATCH(
       .from(restaurants)
       .where(eq(restaurants.id, body.restaurant_id))
       .limit(1);
-    if (!rest || !rest.isOpen) {
+    if (!rest || !isRestaurantOpenForOrdering(rest)) {
       return NextResponse.json(
         { error: "Restaurant is closed or not found." },
         { status: 400 }

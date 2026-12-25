@@ -1,8 +1,11 @@
+import { sql } from "drizzle-orm";
+import { getDb } from "@/db";
+
 interface Bucket {
   timestamps: number[];
 }
 
-const buckets = new Map<string, Bucket>();
+const memoryBuckets = new Map<string, Bucket>();
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -10,14 +13,14 @@ export interface RateLimitResult {
   retryAfterSeconds: number;
 }
 
-export function checkRateLimit(
+function checkInMemoryFallback(
   key: string,
   maxRequests: number,
   windowMs: number
 ): RateLimitResult {
   const now = Date.now();
   const cutoff = now - windowMs;
-  const bucket = buckets.get(key) ?? { timestamps: [] };
+  const bucket = memoryBuckets.get(key) ?? { timestamps: [] };
   bucket.timestamps = bucket.timestamps.filter((ts) => ts > cutoff);
 
   if (bucket.timestamps.length >= maxRequests) {
@@ -26,17 +29,78 @@ export function checkRateLimit(
       1,
       Math.ceil((oldest + windowMs - now) / 1000)
     );
-    buckets.set(key, bucket);
+    memoryBuckets.set(key, bucket);
     return { allowed: false, remaining: 0, retryAfterSeconds };
   }
 
   bucket.timestamps.push(now);
-  buckets.set(key, bucket);
+  memoryBuckets.set(key, bucket);
   return {
     allowed: true,
     remaining: Math.max(0, maxRequests - bucket.timestamps.length),
     retryAfterSeconds: 0,
   };
+}
+
+/**
+ * Serverless-durable sliding/fixed-window rate limiter backed by PostgreSQL
+ * `rate_limits` table so limits hold across cold starts and concurrent instances.
+ */
+export async function checkRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  if (!process.env.DATABASE_URL) {
+    return checkInMemoryFallback(key, maxRequests, windowMs);
+  }
+
+  try {
+    const db = getDb();
+    const nextExpiry = new Date(Date.now() + windowMs);
+    const res = await db.execute<{ count: number; window_expires_at: Date | string }>(
+      sql`
+        INSERT INTO rate_limits (key, count, window_expires_at)
+        VALUES (${key}, 1, ${nextExpiry})
+        ON CONFLICT (key) DO UPDATE SET
+          count = CASE
+            WHEN rate_limits.window_expires_at <= NOW() THEN 1
+            ELSE rate_limits.count + 1
+          END,
+          window_expires_at = CASE
+            WHEN rate_limits.window_expires_at <= NOW() THEN ${nextExpiry}
+            ELSE rate_limits.window_expires_at
+          END
+        RETURNING count, window_expires_at
+      `
+    );
+
+    const row = res.rows[0];
+    if (!row) {
+      return checkInMemoryFallback(key, maxRequests, windowMs);
+    }
+
+    const count = Number(row.count);
+    const expiresAtMs = new Date(row.window_expires_at).getTime();
+    if (count > maxRequests) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSeconds: Math.max(
+          1,
+          Math.ceil((expiresAtMs - Date.now()) / 1000)
+        ),
+      };
+    }
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxRequests - count),
+      retryAfterSeconds: 0,
+    };
+  } catch {
+    return checkInMemoryFallback(key, maxRequests, windowMs);
+  }
 }
 
 export function getClientIp(req: Request): string {

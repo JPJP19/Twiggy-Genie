@@ -19,7 +19,7 @@ const evalTokenSchema = z.object({
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`eval_token:${ip}`, 120, 60 * 1000);
+  const rl = await checkRateLimit(`eval_token:${ip}`, 120, 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Evaluation token quota exceeded. Retry shortly." },

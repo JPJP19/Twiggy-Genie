@@ -49,11 +49,28 @@ function serializeError(err: unknown): string {
       ...(err.details ?? {}),
     });
   }
+  console.error("LangGraph unexpected tool error:", err);
   return JSON.stringify({
     ok: false,
     error: "INTERNAL",
-    message: err instanceof Error ? err.message : "Tool execution failed.",
+    message: "An unexpected error occurred while executing the tool.",
   });
+}
+
+const CONFIRM_POSITIVE =
+  /\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|place\s+(?:the\s+)?order|place\s+it|order\s+it|ok|okay|sure|proceed|haan|haa|theek\s+hai|kar\s+do|order\s+karo|done|approved?)\b/i;
+const CONFIRM_NEGATIVE_OR_CHANGE =
+  /\b(no|nope|nah|cancel|stop|wait|hold\s+on|change|swap|instead|remove|modify|edit|don'?t|do\s+not|mat)\b/i;
+
+/**
+ * Deterministic check that the user's latest message explicitly confirms placing
+ * the previewed order and does not request cancellation or edits.
+ */
+export function isExplicitOrderConfirmation(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return false;
+  if (CONFIRM_NEGATIVE_OR_CHANGE.test(cleaned)) return false;
+  return CONFIRM_POSITIVE.test(cleaned);
 }
 
 export function createLangGraphTools(user: SafeUser) {
@@ -80,8 +97,8 @@ export function createLangGraphTools(user: SafeUser) {
           price_band: z.number().int().min(1).max(4).optional().describe("Maximum restaurant price band (1 to 4)"),
           min_rating: z.number().optional().describe("Minimum restaurant rating"),
           max_eta_minutes: z.number().optional().describe("Maximum delivery ETA in minutes"),
-          spice_level: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)"),
-          max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
+          spice_level: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
+          max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
           open_only: z.boolean().optional().describe("Only include open restaurants"),
           limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
           offset: z.number().int().min(0).optional().describe("Pagination offset"),
@@ -120,7 +137,6 @@ export function createLangGraphTools(user: SafeUser) {
               max_price: args.max_price,
               max_spice: args.max_spice,
               min_spice: args.min_spice,
-              include_unsafe: false,
             })
           );
         } catch (err) {
@@ -135,8 +151,8 @@ export function createLangGraphTools(user: SafeUser) {
           restaurant_id: z.string().min(1).describe("Restaurant ID (e.g. R001) or exact name"),
           query: z.string().optional().describe("Dish keyword"),
           max_price: z.number().optional().describe("Maximum dish price in INR"),
-          max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
-          min_spice: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)"),
+          max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5)"),
+          min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5)"),
         }),
       }
     ),
@@ -279,6 +295,10 @@ const GenieGraphState = Annotation.Root({
   previewedThisRun: Annotation<boolean>({
     reducer: (prev, next) => prev || next,
     default: () => false,
+  }),
+  toolTurnCount: Annotation<number>({
+    reducer: (prev, next) => prev + next,
+    default: () => 0,
   }),
   approvedToolCalls: Annotation<
     { id?: string; name: string; args: Record<string, unknown>; type?: "tool_call" }[]
@@ -454,6 +474,30 @@ export function createGenieGraph(
     const blockedMessages: ToolMessage[] = [];
     const audits: string[] = [];
 
+    if (state.toolTurnCount >= 6) {
+      for (const tc of last.tool_calls) {
+        blockedMessages.push(
+          new ToolMessage({
+            tool_call_id: tc.id ?? tc.name,
+            name: tc.name,
+            content: JSON.stringify({
+              ok: false,
+              error: "TOOL_TURN_LIMIT_REACHED",
+              message:
+                "Maximum tool calls reached for this turn. Stop calling tools and respond directly to the user with what you found so far.",
+            }),
+          })
+        );
+      }
+      return {
+        messages: blockedMessages,
+        approvedToolCalls: [],
+        blockedToolMessages: blockedMessages,
+        toolTurnCount: 1,
+        hookAudit: ["pre:tool_turn_limit_reached"],
+      };
+    }
+
     for (const tc of last.tool_calls) {
       const sanitizedArgs = sanitizeToolArgs(
         tc.name,
@@ -528,6 +572,37 @@ export function createGenieGraph(
           audits.push("pre:place_order:blocked_high_value");
           continue;
         }
+
+        const latestHumanMsg = [...state.messages]
+          .reverse()
+          .find((m) => m instanceof HumanMessage);
+        const latestHumanText = latestHumanMsg
+          ? extractTextFromChunkContent(latestHumanMsg.content)
+          : "";
+
+        if (preview && !preview.userConfirmedAt) {
+          if (!isExplicitOrderConfirmation(latestHumanText)) {
+            blockedMessages.push(
+              new ToolMessage({
+                tool_call_id: tc.id ?? tc.name,
+                name: tc.name,
+                content: JSON.stringify({
+                  ok: false,
+                  error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
+                  message:
+                    "Blocked by pre-tool hook: ordinary order placement requires an explicit affirmative user reply after preview_order.",
+                }),
+              })
+            );
+            audits.push("pre:place_order:blocked_missing_consent");
+            continue;
+          }
+
+          await db
+            .update(orderPreviews)
+            .set({ userConfirmedAt: new Date() })
+            .where(eq(orderPreviews.id, preview.id));
+        }
       }
 
       approvedCalls.push({
@@ -544,6 +619,7 @@ export function createGenieGraph(
         messages: blockedMessages,
         approvedToolCalls: [],
         blockedToolMessages: blockedMessages,
+        toolTurnCount: 1,
         hookAudit: audits,
       };
     }
@@ -551,6 +627,7 @@ export function createGenieGraph(
     return {
       approvedToolCalls: approvedCalls,
       blockedToolMessages: blockedMessages,
+      toolTurnCount: 1,
       hookAudit: audits,
     };
   }

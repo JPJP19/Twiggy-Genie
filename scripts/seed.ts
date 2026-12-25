@@ -5,7 +5,6 @@ import { getDb, getPool } from "../src/db";
 import { restaurants, dishes, users, apiTokens } from "../src/db/schema";
 import { hashPassword, hashToken } from "../src/lib/auth";
 import { CITY_CENTERS } from "../src/lib/geo";
-import { inferDefaultIngredients } from "../src/lib/guardrails";
 
 if (fs.existsSync(".env.local")) {
   process.loadEnvFile(".env.local");
@@ -49,7 +48,6 @@ async function main() {
     fs.readFileSync(path.join(dataDir, "dishes.json"), "utf8")
   ) as RawDish[];
 
-  const restById = new Map(rawRestaurants.map((r) => [r.id, r]));
   const db = getDb();
 
   console.log(`Seeding ${rawRestaurants.length} restaurants...`);
@@ -88,37 +86,26 @@ async function main() {
       });
   }
 
-  console.log(`Seeding ${rawDishes.length} dishes with food safety metadata...`);
-  const verifiedAt = new Date();
+  console.log(`Seeding ${rawDishes.length} dishes from dataset...`);
   for (let i = 0; i < rawDishes.length; i += 200) {
-    const chunk = rawDishes.slice(i, i + 200).map((d) => {
-      const rest = restById.get(d.restaurant_id);
-      const isFriedOrStreet =
-        rest?.cuisine === "Street Food" ||
-        rest?.cuisine === "Chinese" ||
-        d.name.toLowerCase().includes("fried") ||
-        d.name.toLowerCase().includes("pakora") ||
-        d.name.toLowerCase().includes("samosa");
-
-      return {
-        id: d.id,
-        restaurantId: d.restaurant_id,
-        name: d.name,
-        vegType: d.veg_type,
-        jainFriendly: d.jain_friendly,
-        spiceLevel: d.spice_level,
-        allergens: d.allergens,
-        containsAllergens: d.allergens,
-        mayContainAllergens: [] as string[],
-        ingredientList: inferDefaultIngredients(d.name, d.allergens),
-        sharedEquipment: isFriedOrStreet,
-        allergenVerifiedBy: "Twiggy Partner Registry",
-        lastVerifiedAt: verifiedAt,
-        price: d.price,
-        prepMinutes: d.prep_minutes,
-        rating: d.rating,
-      };
-    });
+    const chunk = rawDishes.slice(i, i + 200).map((d) => ({
+      id: d.id,
+      restaurantId: d.restaurant_id,
+      name: d.name,
+      vegType: d.veg_type,
+      jainFriendly: d.jain_friendly,
+      spiceLevel: d.spice_level,
+      allergens: d.allergens,
+      containsAllergens: d.allergens,
+      mayContainAllergens: [] as string[],
+      ingredientList: [] as string[],
+      sharedEquipment: false,
+      allergenVerifiedBy: null,
+      lastVerifiedAt: null,
+      price: d.price,
+      prepMinutes: d.prep_minutes,
+      rating: d.rating,
+    }));
 
     await db
       .insert(dishes)

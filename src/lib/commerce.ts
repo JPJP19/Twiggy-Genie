@@ -85,7 +85,21 @@ function allowedVegTypesForDiet(diet: SafeUser["diet"]): ("veg" | "egg" | "nonve
   return ["veg", "egg", "nonveg"];
 }
 
-function assertRestaurantAcceptingOrders(rest: typeof restaurants.$inferSelect) {
+export function isRestaurantOpenForOrdering(
+  rest: typeof restaurants.$inferSelect,
+  now = new Date()
+): boolean {
+  if (!rest.isOpen) return false;
+  if (process.env.ENFORCE_OPEN_HOURS === "true") {
+    return isWithinOpenHours(rest.openHours, now);
+  }
+  return true;
+}
+
+export function assertRestaurantAcceptingOrders(
+  rest: typeof restaurants.$inferSelect,
+  now = new Date()
+) {
   if (!rest.isOpen) {
     throw new CommerceError(
       "RESTAURANT_CLOSED",
@@ -96,7 +110,7 @@ function assertRestaurantAcceptingOrders(rest: typeof restaurants.$inferSelect) 
   }
   if (
     process.env.ENFORCE_OPEN_HOURS === "true" &&
-    !isWithinOpenHours(rest.openHours)
+    !isWithinOpenHours(rest.openHours, now)
   ) {
     throw new CommerceError(
       "OUTSIDE_OPEN_HOURS",
@@ -214,7 +228,8 @@ export async function searchRestaurants(
         findAllergenConflicts(
           user.allergens,
           d.allergens,
-          d.mayContainAllergens
+          d.mayContainAllergens,
+          d.sharedEquipment
         ).length > 0
       ) {
         continue;
@@ -265,6 +280,11 @@ export async function searchRestaurants(
     const baseEta = calculateEtaMinutes(15, user.lat, user.lng, r.lat, r.lng, now);
     safeMatchingDishes.sort((a, b) => b.rating - a.rating || a.price - b.price);
 
+    const effectiveOpen = isRestaurantOpenForOrdering(r, now);
+    if (input.open_only && !effectiveOpen) {
+      continue;
+    }
+
     results.push({
       id: r.id,
       name: r.name,
@@ -274,7 +294,7 @@ export async function searchRestaurants(
       rating: r.rating,
       open_hours: r.openHours,
       within_open_hours: isWithinOpenHours(r.openHours, now),
-      is_open: r.isOpen,
+      is_open: effectiveOpen,
       price_band: r.priceBand,
       distance_km: baseEta.distanceKm,
       road_distance_km: baseEta.roadDistanceKm,
@@ -339,7 +359,6 @@ export async function getMenu(
     max_price?: number;
     max_spice?: number;
     min_spice?: number;
-    include_unsafe?: boolean;
   }
 ) {
   const db = getDb();
@@ -375,31 +394,20 @@ export async function getMenu(
   const now = new Date();
   const items = [];
   let filteredOutForSafety = 0;
-  const unsafeMatches: { id: string; name: string; reasons: string[] }[] = [];
 
   for (const d of rawDishes) {
     const dietOk = isDietCompatible(user.diet, d);
     const allergenConflicts = findAllergenConflicts(
       user.allergens,
       d.allergens,
-      d.mayContainAllergens
+      d.mayContainAllergens,
+      d.sharedEquipment
     );
     const safe = dietOk && allergenConflicts.length === 0;
 
-    const reasons: string[] = [];
-    if (!dietOk) {
-      reasons.push(`Incompatible with ${user.diet} diet`);
-    }
-    if (allergenConflicts.length > 0) {
-      reasons.push(`Contains allergen(s): ${allergenConflicts.join(", ")}`);
-    }
-
     if (!safe) {
       filteredOutForSafety++;
-      unsafeMatches.push({ id: d.id, name: d.name, reasons });
-      if (!options?.include_unsafe) {
-        continue;
-      }
+      continue;
     }
 
     const eta = calculateEtaMinutes(
@@ -422,8 +430,8 @@ export async function getMenu(
       prep_minutes: d.prepMinutes,
       eta_minutes: eta.etaMinutes,
       rating: d.rating,
-      safe_for_user: safe,
-      blocked_reasons: reasons,
+      safe_for_user: true,
+      blocked_reasons: [] as string[],
       food_safety: buildFoodSafetyProfile(d, user.allergens),
     });
   }
@@ -440,11 +448,10 @@ export async function getMenu(
       rating: restaurant.rating,
       open_hours: restaurant.openHours,
       within_open_hours: isWithinOpenHours(restaurant.openHours, now),
-      is_open: restaurant.isOpen,
+      is_open: isRestaurantOpenForOrdering(restaurant, now),
     },
     dishes: items,
     filtered_out_for_safety: filteredOutForSafety,
-    unsafe_matches: unsafeMatches.slice(0, 5),
   };
 }
 
@@ -513,13 +520,17 @@ export async function suggestSubstitutions(
   const now = new Date();
   for (const d of candidateDishes) {
     if (
-      findAllergenConflicts(user.allergens, d.allergens, d.mayContainAllergens)
-        .length > 0
+      findAllergenConflicts(
+        user.allergens,
+        d.allergens,
+        d.mayContainAllergens,
+        d.sharedEquipment
+      ).length > 0
     ) {
       continue;
     }
     const rest = restMap.get(d.restaurantId);
-    if (!rest) continue;
+    if (!rest || !isRestaurantOpenForOrdering(rest, now)) continue;
 
     let score = d.rating;
     if (targetRestaurantId && d.restaurantId === targetRestaurantId) score += 3;
@@ -658,7 +669,8 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
     const allergenConflicts = findAllergenConflicts(
       user.allergens,
       dish.allergens,
-      dish.mayContainAllergens
+      dish.mayContainAllergens,
+      dish.sharedEquipment
     );
     if (allergenConflicts.length > 0) {
       throw new CommerceError(
@@ -857,12 +869,13 @@ async function assertCartSafeForCheckout(user: SafeUser) {
     throw new CommerceError("EMPTY_CART", "Your cart is empty.", 400);
   }
 
-  for (const { dish, restaurant } of rows) {
+    for (const { dish, restaurant } of rows) {
     assertRestaurantAcceptingOrders(restaurant);
     const conflicts = findAllergenConflicts(
       user.allergens,
       dish.allergens,
-      dish.mayContainAllergens
+      dish.mayContainAllergens,
+      dish.sharedEquipment
     );
     if (conflicts.length > 0) {
       throw new CommerceError(
@@ -1098,7 +1111,8 @@ export async function placeOrder(
       const conflicts = findAllergenConflicts(
         user.allergens,
         dish.allergens,
-        dish.mayContainAllergens
+        dish.mayContainAllergens,
+        dish.sharedEquipment
       );
       if (conflicts.length > 0) {
         throw new CommerceError(

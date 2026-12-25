@@ -1,7 +1,11 @@
+import crypto from "crypto";
 import { HumanMessage } from "@langchain/core/messages";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getDb } from "@/db";
+import { chatMessages, conversations } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
 import { searchRestaurants } from "@/lib/commerce";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -12,6 +16,8 @@ const photoSchema = z.object({
     .enum(["image/jpeg", "image/png", "image/webp"])
     .default("image/jpeg"),
   note: z.string().max(300).optional(),
+  fileName: z.string().max(120).optional(),
+  conversationId: z.string().nullable().optional(),
 });
 
 export async function POST(req: Request) {
@@ -21,7 +27,7 @@ export async function POST(req: Request) {
   }
 
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`photo:${ip}`, 15, 5 * 60 * 1000);
+  const rl = await checkRateLimit(`photo:${ip}`, 15, 5 * 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many image uploads. Retry shortly." },
@@ -122,7 +128,69 @@ export async function POST(req: Request) {
       });
     }
 
+    // Persist photo interaction into the user's conversation history.
+    const db = getDb();
+    let convId = parsed.data.conversationId?.trim() || "";
+    if (convId) {
+      const [existing] = await db
+        .select()
+        .from(conversations)
+        .where(and(eq(conversations.id, convId), eq(conversations.userId, user.id)))
+        .limit(1);
+      if (!existing) convId = "";
+    }
+
+    const safeLabel = parsed.data.fileName?.trim() || "dish photo";
+    const userContent = `[Uploaded photo: ${safeLabel}]`;
+    const assistantContent = `${extracted.summary} Select any safe dish below to add to your cart.`;
+    const toolCallId = `photo_call_${crypto.randomUUID()}`;
+    const toolInvocations = [
+      {
+        state: "result",
+        toolCallId,
+        toolName: "search_restaurants",
+        args: { query: queryTerm },
+        result: searchResult,
+      },
+    ];
+
+    if (!convId) {
+      convId = `conv_${crypto.randomUUID()}`;
+      await db.insert(conversations).values({
+        id: convId,
+        userId: user.id,
+        title: `Photo: ${extracted.dish_keywords[0] || safeLabel}`.slice(0, 60),
+      });
+    } else {
+      await db
+        .update(conversations)
+        .set({ updatedAt: new Date() })
+        .where(eq(conversations.id, convId));
+    }
+
+    const userMsgId = `photo_u_${crypto.randomUUID()}`;
+    const assistantMsgId = `photo_a_${crypto.randomUUID()}`;
+    await db.insert(chatMessages).values([
+      {
+        id: userMsgId,
+        conversationId: convId,
+        role: "user",
+        content: userContent,
+        toolInvocations: [],
+      },
+      {
+        id: assistantMsgId,
+        conversationId: convId,
+        role: "assistant",
+        content: assistantContent,
+        toolInvocations,
+      },
+    ]);
+
     return NextResponse.json({
+      conversationId: convId,
+      userMessageId: userMsgId,
+      assistantMessageId: assistantMsgId,
       detected: extracted,
       search_result: searchResult,
     });

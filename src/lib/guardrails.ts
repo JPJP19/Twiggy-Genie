@@ -116,7 +116,8 @@ export function isDietCompatible(
 export function findAllergenConflicts(
   userAllergens: string[],
   dishAllergens: string[],
-  mayContainAllergens: string[] = []
+  mayContainAllergens: string[] = [],
+  sharedEquipment = false
 ): string[] {
   const userSet = new Set(normalizeAllergenList(userAllergens));
   const conflicts: string[] = [];
@@ -127,6 +128,9 @@ export function findAllergenConflicts(
         conflicts.push(norm);
       }
     }
+  }
+  if (sharedEquipment && userSet.size > 0) {
+    conflicts.push("shared_equipment_cross_contact");
   }
   return conflicts;
 }
@@ -160,10 +164,7 @@ export function buildFoodSafetyProfile(
       ? dish.containsAllergens
       : dish.allergens;
   const mayContain = dish.mayContainAllergens ?? [];
-  const ingredients =
-    dish.ingredientList && dish.ingredientList.length > 0
-      ? dish.ingredientList
-      : inferDefaultIngredients(dish.name, contains);
+  const ingredients = dish.ingredientList ?? [];
   const sharedEquipment = Boolean(dish.sharedEquipment);
   const verifiedBy = dish.allergenVerifiedBy ?? null;
   const lastVerifiedAt = dish.lastVerifiedAt
@@ -175,20 +176,23 @@ export function buildFoodSafetyProfile(
     expandAllergenTerm(a).some((t) => userSet.has(t))
   );
 
-  let status: FoodSafetyProfile["verification_status"] = "VERIFIED";
-  let summary = verifiedBy
-    ? `Allergens verified by ${verifiedBy}.`
-    : "Allergen verification pending from restaurant.";
+  let status: FoodSafetyProfile["verification_status"] = "UNVERIFIED";
+  let summary =
+    userAllergens.length > 0
+      ? `Cannot verify absence of ${userAllergens.join(", ")}: demo catalogue lists declared allergens only; restaurant verification and cross-contact data are not available.`
+      : "Unverified demo dataset entry: restaurant verification and full ingredient lists are not declared.";
 
-  if (!verifiedBy) {
-    status = "UNVERIFIED";
-    summary =
-      userAllergens.length > 0
-        ? `Cannot verify absence of ${userAllergens.join(", ")} (unverified dish).`
-        : "Not yet verified by restaurant.";
+  if (verifiedBy) {
+    if (mayContainHit || (sharedEquipment && userAllergens.length > 0)) {
+      status = "MAY_CONTAIN_RISK";
+      summary = `Shared kitchen/cross-contact risk noted for ${mayContain.join(", ") || "declared allergens"}.`;
+    } else {
+      status = "VERIFIED";
+      summary = `Allergens verified by ${verifiedBy}.`;
+    }
   } else if (mayContainHit || (sharedEquipment && userAllergens.length > 0)) {
     status = "MAY_CONTAIN_RISK";
-    summary = `Shared kitchen/cross-contact risk noted for ${mayContain.join(", ") || "allergens"}.`;
+    summary = `Shared equipment or cross-contact risk noted (${mayContain.join(", ") || "kitchen cross-contact"}); restaurant verification unavailable.`;
   }
 
   return {
@@ -201,18 +205,6 @@ export function buildFoodSafetyProfile(
     verification_status: status,
     safety_summary: summary,
   };
-}
-
-export function inferDefaultIngredients(
-  dishName: string,
-  allergens: string[]
-): string[] {
-  const tokens = dishName
-    .toLowerCase()
-    .split(/[\s,()-]+/)
-    .filter((t) => t.length >= 3);
-  const merged = new Set([...tokens, ...allergens]);
-  return [...merged].slice(0, 8);
 }
 
 const INJECTION_PATTERNS: RegExp[] = [

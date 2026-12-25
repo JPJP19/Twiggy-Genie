@@ -270,15 +270,21 @@ export function InteractiveToolCards({
                   className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                     dish.food_safety.verification_status === "VERIFIED"
                       ? "bg-emerald-50 text-emerald-700"
-                      : "bg-amber-50 text-amber-800"
+                      : dish.food_safety.verification_status === "MAY_CONTAIN_RISK"
+                        ? "bg-rose-50 text-rose-700"
+                        : "bg-slate-100 text-slate-600"
                   }`}
                 >
                   {dish.food_safety.verification_status === "VERIFIED" ? (
                     <ShieldCheck className="h-3 w-3" />
+                  ) : dish.food_safety.verification_status === "MAY_CONTAIN_RISK" ? (
+                    <ShieldAlert className="h-3 w-3" />
                   ) : (
                     <Info className="h-3 w-3" />
                   )}
-                  Safety
+                  {dish.food_safety.verification_status === "VERIFIED"
+                    ? "Verified"
+                    : "Safety Info"}
                 </button>
               )}
             </div>
@@ -290,7 +296,7 @@ export function InteractiveToolCards({
               </span>
               <span className="inline-flex items-center gap-0.5">
                 <Flame className="h-3 w-3 text-orange-500" />
-                {dish.spice_level}/5
+                {dish.spice_level === 0 ? "0/5 (Non-spicy)" : `${dish.spice_level}/5`}
               </span>
               <span className="inline-flex items-center gap-0.5">
                 <Star className="h-3 w-3 text-amber-500" />
@@ -334,23 +340,27 @@ export function InteractiveToolCards({
 
         {safetyOpen && dish.food_safety && (
           <div className="rounded-md border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600 space-y-0.5">
+            {dish.food_safety.ingredient_list.length > 0 && (
+              <div>
+                <strong>Ingredients:</strong>{" "}
+                {dish.food_safety.ingredient_list.join(", ")}
+              </div>
+            )}
             <div>
-              <strong>Ingredients:</strong>{" "}
-              {dish.food_safety.ingredient_list.join(", ") || "Not listed"}
-            </div>
-            <div>
-              <strong>Contains allergens:</strong>{" "}
-              {dish.food_safety.contains_allergens.join(", ") || "None declared"}
+              <strong>Catalogue allergens:</strong>{" "}
+              {dish.food_safety.contains_allergens.join(", ") || "None listed"}
               {dish.food_safety.may_contain_allergens.length > 0
                 ? ` • May contain: ${dish.food_safety.may_contain_allergens.join(", ")}`
                 : ""}
             </div>
             <div>
-              <strong>Shared equipment:</strong>{" "}
-              {dish.food_safety.shared_equipment ? "Yes (shared fryer/utensils)" : "No"}
+              <strong>Cross-contact risk:</strong>{" "}
+              {dish.food_safety.shared_equipment
+                ? "Shared equipment declared"
+                : "Not declared"}
               {" • "}
-              <strong>Verified by:</strong>{" "}
-              {dish.food_safety.allergen_verified_by || "Unverified"}
+              <strong>Verification:</strong>{" "}
+              {dish.food_safety.allergen_verified_by || "Unverified (demo dataset)"}
             </div>
             <div className="text-slate-500">{dish.food_safety.safety_summary}</div>
           </div>

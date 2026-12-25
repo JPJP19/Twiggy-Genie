@@ -54,7 +54,7 @@ export async function POST(req: Request) {
   }
 
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`chat:${user.id}:${ip}`, 40, 60 * 1000);
+  const rl = await checkRateLimit(`chat:${user.id}:${ip}`, 40, 60 * 1000);
   if (!rl.allowed) {
     return new Response(
       JSON.stringify({ error: "Rate limit exceeded. Please wait briefly." }),
@@ -197,7 +197,7 @@ export async function POST(req: Request) {
     execute: async (dataStream) => {
       const eventStream = graph.streamEvents(
         { messages: lcMessages },
-        { version: "v2", recursionLimit: 40 }
+        { version: "v2", recursionLimit: 50 }
       );
 
       let assistantText = "";

@@ -76,6 +76,25 @@ async function main() {
   });
   assert(!menuRes.isError, "get_menu failed");
 
+  // Verify ?include_unsafe=true cannot bypass veg diet visibility on HTTP menu endpoint
+  const httpMenuRes = await fetch(
+    `${BASE_URL}/api/restaurants/R001/menu?include_unsafe=true`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  assert(httpMenuRes.ok, "HTTP menu request failed");
+  const httpMenuBody = (await httpMenuRes.json()) as {
+    dishes: { veg_type: string; allergens: string[] }[];
+  };
+  assert(
+    httpMenuBody.dishes.every(
+      (d) =>
+        d.veg_type === "veg" &&
+        !d.allergens.includes("peanut") &&
+        !d.allergens.includes("tree_nut")
+    ),
+    "HTTP menu ?include_unsafe=true must not expose non-veg or allergen dishes"
+  );
+
   const subRes = await client.callTool({
     name: "suggest_substitutions",
     arguments: { dish_id: "D0002", reason: "diet conflict" },

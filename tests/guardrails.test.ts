@@ -26,7 +26,12 @@ import {
 } from "@/lib/auth";
 import { getTimeOfDaySuggestion } from "@/lib/suggestions";
 import { getRegionalLanguageForCity } from "@/lib/languages";
-import { applyPostToolHook, sanitizeToolArgs } from "@/lib/genie-langgraph";
+import {
+  applyPostToolHook,
+  isExplicitOrderConfirmation,
+  sanitizeToolArgs,
+} from "@/lib/genie-langgraph";
+import { assertMcpScope } from "@/lib/mcp-server";
 
 describe("diet guardrails", () => {
   it("enforces jain diet strictly", () => {
@@ -64,18 +69,22 @@ describe("allergen guardrails & multilingual variants", () => {
     ]);
   });
 
-  it("catches declared and may-contain allergen conflicts", () => {
+  it("catches declared, may-contain, and shared-equipment allergen conflicts", () => {
     expect(findAllergenConflicts(["nuts"], ["peanut"])).toEqual(["peanut"]);
     expect(findAllergenConflicts(["peanut"], [], ["groundnut"])).toEqual(["peanut"]);
+    expect(findAllergenConflicts(["peanut"], [], [], true)).toEqual([
+      "shared_equipment_cross_contact",
+    ]);
     expect(findAllergenConflicts(["shellfish"], ["dairy", "gluten"])).toEqual([]);
   });
 
-  it("builds Food Safety Profiles distinguishing verified vs unverified vs may-contain", () => {
+  it("builds Food Safety Profiles without manufacturing ingredient lists or verification", () => {
     const verified = buildFoodSafetyProfile(
       {
         name: "Idli Sambar",
         allergens: [],
-        allergenVerifiedBy: "Twiggy Partner Registry",
+        ingredientList: ["rice", "urad dal"],
+        allergenVerifiedBy: "Kitchen Audit",
         lastVerifiedAt: new Date("2026-12-25T00:00:00Z"),
       },
       ["peanut"]
@@ -87,6 +96,8 @@ describe("allergen guardrails & multilingual variants", () => {
       ["peanut"]
     );
     expect(unverified.verification_status).toBe("UNVERIFIED");
+    expect(unverified.ingredient_list).toEqual([]);
+    expect(unverified.allergen_verified_by).toBeNull();
     expect(unverified.safety_summary.toLowerCase()).toContain("cannot verify");
 
     const mayContain = buildFoodSafetyProfile(
@@ -95,7 +106,7 @@ describe("allergen guardrails & multilingual variants", () => {
         allergens: ["gluten"],
         mayContainAllergens: ["peanut"],
         sharedEquipment: true,
-        allergenVerifiedBy: "Twiggy Partner Registry",
+        allergenVerifiedBy: null,
       },
       ["peanut"]
     );
@@ -148,7 +159,7 @@ describe("geocoding, road ETA, open hours & order simulator", () => {
     const adyar = geocodeAddress("Chennai", "15 Adyar Main Road");
     const anna = geocodeAddress("Chennai", "40 Anna Nagar West");
     expect(adyar.lat).not.toBe(anna.lat);
-    expect(adyar.geocodeSource).toBe("locality");
+    expect(adyar.geocodeSource).toBe("locality_lookup");
   });
 
   it("evaluates standard and overnight open_hours windows in IST", () => {
@@ -270,5 +281,24 @@ describe("LangGraph pre and post tool hooks", () => {
     const parsedCart = JSON.parse(cartHook.content);
     expect(Array.isArray(parsedCart._post_hook_notices)).toBe(true);
     expect(parsedCart._post_hook_notices.length).toBe(2);
+  });
+
+  it("validates explicit affirmative order confirmation deterministically", () => {
+    expect(isExplicitOrderConfirmation("Yes, please confirm and place the order")).toBe(true);
+    expect(isExplicitOrderConfirmation("Go ahead, ok")).toBe(true);
+    expect(isExplicitOrderConfirmation("Haan order kar do")).toBe(true);
+    expect(isExplicitOrderConfirmation("No, wait, change the dish")).toBe(false);
+    expect(isExplicitOrderConfirmation("Cancel my order")).toBe(false);
+    expect(isExplicitOrderConfirmation("Show me spicy biryani instead")).toBe(false);
+  });
+
+  it("enforces read vs write scopes on MCP bearer tokens", () => {
+    expect(() => assertMcpScope(["mcp:read"], "mcp:read")).not.toThrow();
+    expect(() => assertMcpScope(["mcp:read"], "mcp:write")).toThrow(
+      /mcp:write/
+    );
+    expect(() =>
+      assertMcpScope(["mcp:read", "mcp:write"], "mcp:write")
+    ).not.toThrow();
   });
 });

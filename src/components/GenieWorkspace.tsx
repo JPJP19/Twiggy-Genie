@@ -245,18 +245,27 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
       const res = await fetch("/api/chat/photo", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageBase64, mimeType }),
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+          fileName: file.name,
+          conversationId: activeConvId,
+        }),
       });
       const data = await res.json();
       if (!res.ok) return;
 
+      if (data.conversationId && !activeConvId) {
+        setActiveConvId(data.conversationId);
+      }
+
       const userMsg: Message = {
-        id: `photo_u_${Date.now()}`,
+        id: data.userMessageId || `photo_u_${Date.now()}`,
         role: "user",
         content: `[Uploaded photo: ${file.name}]`,
       };
       const assistantMsg: Message = {
-        id: `photo_a_${Date.now()}`,
+        id: data.assistantMessageId || `photo_a_${Date.now()}`,
         role: "assistant",
         content: `${data.detected?.summary || "Found matching dishes from your photo:"} Select any safe dish below to add to your cart.`,
         toolInvocations: [
@@ -270,6 +279,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         ],
       };
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
+      refreshConversationsList();
     } finally {
       setPhotoBusy(false);
     }

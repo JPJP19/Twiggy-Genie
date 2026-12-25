@@ -22,6 +22,25 @@ function okResult<T extends Record<string, unknown>>(data: T) {
   };
 }
 
+export function assertMcpScope(
+  scopes: string[] | undefined,
+  scope: "mcp:read" | "mcp:write"
+) {
+  const effective = scopes ?? ["mcp:read", "mcp:write"];
+  if (!effective.includes(scope)) {
+    throw new CommerceError(
+      "FORBIDDEN_SCOPE",
+      `Bearer token lacks required '${scope}' scope for this operation.`,
+      403,
+      { required_scope: scope }
+    );
+  }
+}
+
+function requireScope(user: SafeUser, scope: "mcp:read" | "mcp:write") {
+  assertMcpScope(user.scopes, scope);
+}
+
 function errorResult(err: unknown) {
   if (err instanceof CommerceError) {
     return {
@@ -38,10 +57,16 @@ function errorResult(err: unknown) {
       isError: true,
     };
   }
-  const message = err instanceof Error ? err.message : "Tool execution failed.";
+  console.error("MCP unexpected tool error:", err);
   return {
     content: [
-      { type: "text" as const, text: JSON.stringify({ error: "INTERNAL", message }) },
+      {
+        type: "text" as const,
+        text: JSON.stringify({
+          error: "INTERNAL",
+          message: "An unexpected error occurred while executing the tool.",
+        }),
+      },
     ],
     isError: true,
   };
@@ -129,8 +154,8 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         price_band: z.number().int().min(1).max(4).optional().describe("Maximum restaurant price band (1 to 4)"),
         min_rating: z.number().optional().describe("Minimum restaurant rating (1 to 5)"),
         max_eta_minutes: z.number().optional().describe("Maximum delivery ETA in minutes"),
-        spice_level: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)"),
-        max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
+        spice_level: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
+        max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
         open_only: z.boolean().optional().describe("Only include currently open restaurants"),
         limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
         offset: z.number().int().min(0).optional().describe("Pagination offset"),
@@ -163,6 +188,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:read");
         const res = await searchRestaurants(user, args);
         return okResult(res);
       } catch (err) {
@@ -181,8 +207,8 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         restaurant_id: z.string().min(1).describe("Restaurant ID (e.g. R001) or exact name"),
         query: z.string().optional().describe("Optional dish name search"),
         max_price: z.number().optional().describe("Maximum dish price in INR"),
-        max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
-        min_spice: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)"),
+        max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5)"),
+        min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5)"),
       },
       outputSchema: {
         restaurant: z.object({
@@ -203,24 +229,17 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
           })
         ),
         filtered_out_for_safety: z.number(),
-        unsafe_matches: z.array(
-          z.object({
-            id: z.string(),
-            name: z.string(),
-            reasons: z.array(z.string()),
-          })
-        ),
       },
       annotations: { readOnlyHint: true },
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:read");
         const res = await getMenu(user, args.restaurant_id, {
           query: args.query,
           max_price: args.max_price,
           max_spice: args.max_spice,
           min_spice: args.min_spice,
-          include_unsafe: false,
         });
         return okResult(res);
       } catch (err) {
@@ -274,6 +293,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:read");
         const res = await suggestSubstitutions(user, args);
         return okResult(res);
       } catch (err) {
@@ -299,6 +319,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:write");
         const res = await addToCart(user, args);
         return okResult(res);
       } catch (err) {
@@ -318,6 +339,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async () => {
       try {
+        requireScope(user, "mcp:read");
         const res = await viewCart(user);
         return okResult(res);
       } catch (err) {
@@ -359,6 +381,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async () => {
       try {
+        requireScope(user, "mcp:write");
         const res = await previewOrder(user);
         return okResult(res);
       } catch (err) {
@@ -385,6 +408,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:write");
         const res = await approveHighValueQuote(
           user,
           args.confirmation_id,
@@ -437,6 +461,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:write");
         const res = await placeOrder(user, args);
         return okResult(res);
       } catch (err) {
@@ -497,6 +522,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:read");
         const res = await trackOrder(user, args.order_id);
         return okResult(res);
       } catch (err) {
@@ -530,6 +556,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
     },
     async (args) => {
       try {
+        requireScope(user, "mcp:write");
         const res = await cancelOrder(user, args.order_id);
         return okResult(res);
       } catch (err) {

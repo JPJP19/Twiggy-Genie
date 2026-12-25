@@ -101,13 +101,18 @@ export function normalizeCity(input?: string | null): CityCenter {
 }
 
 /**
- * Geocodes a street/locality address within a city using known locality
- * coordinates and a deterministic sub-city offset for custom street names.
+ * Approximates sub-city coordinates using a curated locality coordinate table
+ * and a deterministic hash-based city offset when no locality matches.
+ * This is an estimate for demo distance/ETA calculations, not a live geocoding API.
  */
 export function geocodeAddress(
   cityInput: string,
   addressInput?: string | null
-): { lat: number; lng: number; geocodeSource: "locality" | "street_offset" | "city_center" } {
+): {
+  lat: number;
+  lng: number;
+  geocodeSource: "locality_lookup" | "estimated_city_offset" | "city_center";
+} {
   const center = normalizeCity(cityInput);
   if (!addressInput || !addressInput.trim()) {
     return { lat: center.lat, lng: center.lng, geocodeSource: "city_center" };
@@ -119,7 +124,7 @@ export function geocodeAddress(
       return {
         lat: coords.lat,
         lng: coords.lng,
-        geocodeSource: "locality",
+        geocodeSource: "locality_lookup",
       };
     }
   }
@@ -130,7 +135,7 @@ export function geocodeAddress(
   return {
     lat: Number((center.lat + latOffset).toFixed(5)),
     lng: Number((center.lng + lngOffset).toFixed(5)),
-    geocodeSource: "street_offset",
+    geocodeSource: "estimated_city_offset",
   };
 }
 
@@ -170,6 +175,7 @@ export function calculateEtaMinutes(
   roadDistanceKm: number;
   travelMinutes: number;
   trafficCondition: "peak" | "normal";
+  isEstimate: true;
 } {
   const straightKm = haversineKm(userLat, userLng, restLat, restLng);
   const roadDistanceKm = Number((straightKm * 1.35).toFixed(2));
@@ -190,6 +196,7 @@ export function calculateEtaMinutes(
     roadDistanceKm,
     travelMinutes,
     trafficCondition: isPeak ? "peak" : "normal",
+    isEstimate: true,
   };
 }
 

@@ -9,7 +9,10 @@ import {
   users,
 } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
-import { calculateOrderFees } from "@/lib/commerce";
+import {
+  calculateOrderFees,
+  isRestaurantOpenForOrdering,
+} from "@/lib/commerce";
 import {
   findAllergenConflicts,
   isDietCompatible,
@@ -80,10 +83,13 @@ export async function GET(
     .innerJoin(dishes, eq(groupOrderItems.dishId, dishes.id))
     .where(eq(groupOrderItems.groupOrderId, group.id));
 
-  const cityRestaurants = await db
+  const rawCityRestaurants = await db
     .select()
     .from(restaurants)
     .where(and(eq(restaurants.city, group.city), eq(restaurants.isOpen, true)));
+  const cityRestaurants = rawCityRestaurants.filter((r) =>
+    isRestaurantOpenForOrdering(r)
+  );
 
   const selectedRestaurant = group.restaurantId
     ? cityRestaurants.find((r) => r.id === group.restaurantId) ?? null
@@ -133,8 +139,12 @@ export async function GET(
 
   const compatibleMenuCount = menu.filter(
     (d) =>
-      findAllergenConflicts(combinedAllergens, d.allergens, d.mayContainAllergens)
-        .length === 0 &&
+      findAllergenConflicts(
+        combinedAllergens,
+        d.allergens,
+        d.mayContainAllergens,
+        d.sharedEquipment
+      ).length === 0 &&
       isDietCompatible(hostRow?.diet ?? "veg", d)
   ).length;
 

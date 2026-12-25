@@ -13,7 +13,7 @@ const loginSchema = z.object({
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000);
+  const rl = await checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many login attempts. Please wait and try again." },
