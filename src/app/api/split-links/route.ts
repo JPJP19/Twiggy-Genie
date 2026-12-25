@@ -127,6 +127,15 @@ export async function POST(req: Request) {
 
     let shares: SplitShareItem[] = [];
     if (hasCustomAmounts) {
+      if (parsed.data.friends.some((f) => typeof f.amount !== "number")) {
+        return NextResponse.json(
+          {
+            error:
+              "Enter an amount for every friend when using custom shares, or leave all blank for an equal split.",
+          },
+          { status: 400 }
+        );
+      }
       const friendsSum = parsed.data.friends.reduce(
         (sum, f) => sum + (f.amount ?? 0),
         0

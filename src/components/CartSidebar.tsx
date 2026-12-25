@@ -80,15 +80,37 @@ export function CartSidebar({
   const [groupId, setGroupId] = useState<string | null>(null);
   const [copiedGroup, setCopiedGroup] = useState(false);
   const [splitOrderId, setSplitOrderId] = useState<string | null>(null);
-  const [splitFriendNames, setSplitFriendNames] = useState("");
-  const [splitCustomAmount, setSplitCustomAmount] = useState("");
-  const [splitSharePaths, setSplitSharePaths] = useState<
-    Record<string, string>
-  >({});
-  const [splitShareStatus, setSplitShareStatus] = useState<
-    Record<string, { paidFriends: number; totalFriends: number }>
+  const [splitFriends, setSplitFriends] = useState<
+    { name: string; amount: string }[]
+  >([{ name: "", amount: "" }]);
+  const [addFriendOrderId, setAddFriendOrderId] = useState<string | null>(null);
+  const [addFriendName, setAddFriendName] = useState("");
+  const [addFriendAmount, setAddFriendAmount] = useState("");
+  const [splitLinksByOrder, setSplitLinksByOrder] = useState<
+    Record<
+      string,
+      {
+        id: string;
+        sharePath: string;
+        paidFriends: number;
+        totalFriends: number;
+        hostAmount: number;
+      }
+    >
   >({});
   const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
+
+  const summarizeShares = (
+    shares: { name: string; amount: number; paid: boolean }[]
+  ) => {
+    const hostShare = shares.find((s) => s.name.endsWith("(Host)"));
+    const friendShares = shares.filter((s) => !s.name.endsWith("(Host)"));
+    return {
+      paidFriends: friendShares.filter((s) => s.paid).length,
+      totalFriends: friendShares.length,
+      hostAmount: hostShare?.amount ?? 0,
+    };
+  };
 
   useEffect(() => {
     let active = true;
@@ -98,30 +120,23 @@ export function CartSidebar({
         (
           data: {
             split_links?: {
+              id: string;
               order_id: string;
               share_path: string;
-              shares: { name: string; paid: boolean }[];
+              shares: { name: string; amount: number; paid: boolean }[];
             }[];
           } | null
         ) => {
           if (!active || !data?.split_links) return;
-          const nextPaths: Record<string, string> = {};
-          const nextStatus: Record<
-            string,
-            { paidFriends: number; totalFriends: number }
-          > = {};
+          const next: typeof splitLinksByOrder = {};
           for (const link of data.split_links) {
-            nextPaths[link.order_id] = link.share_path;
-            const friendShares = (link.shares || []).filter(
-              (s) => !s.name.endsWith("(Host)")
-            );
-            nextStatus[link.order_id] = {
-              paidFriends: friendShares.filter((s) => s.paid).length,
-              totalFriends: friendShares.length,
+            next[link.order_id] = {
+              id: link.id,
+              sharePath: link.share_path,
+              ...summarizeShares(link.shares || []),
             };
           }
-          setSplitSharePaths(nextPaths);
-          setSplitShareStatus(nextStatus);
+          setSplitLinksByOrder(next);
         }
       )
       .catch(() => {});
@@ -131,26 +146,46 @@ export function CartSidebar({
   }, [orders.length]);
 
   async function createSplitPayLink(orderId: string) {
-    if (splitSharePaths[orderId]) {
+    if (splitLinksByOrder[orderId]) {
       setNotice(
-        "A split payment link already exists for this order. Share the existing link below."
+        "A split payment link already exists for this order. Use + Add Friend on the existing link."
       );
       setSplitOrderId(null);
       return;
     }
-    const names = splitFriendNames
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (names.length === 0) {
+
+    const nonEmptyRows = splitFriends.filter((f) => f.name.trim().length > 0);
+    if (nonEmptyRows.length === 0) {
       setNotice("Enter at least one friend's name to create a payment link.");
       return;
     }
-    const customAmt = Number(splitCustomAmount);
-    const friends = names.map((name) => ({
-      name,
-      ...(names.length === 1 && customAmt > 0 ? { amount: Math.round(customAmt) } : {}),
-    }));
+
+    const hasCustom = nonEmptyRows.some((f) => Number(f.amount) > 0);
+    let friends: { name: string; amount?: number }[] = [];
+
+    if (hasCustom) {
+      if (nonEmptyRows.some((f) => !(Number(f.amount) > 0))) {
+        setNotice(
+          "Enter an amount for every friend when using custom shares, or leave all blank for an equal split."
+        );
+        return;
+      }
+      friends = nonEmptyRows.map((f) => ({
+        name: f.name.trim(),
+        amount: Math.round(Number(f.amount)),
+      }));
+    } else {
+      friends = nonEmptyRows
+        .flatMap((f) => f.name.split(","))
+        .map((n) => n.trim())
+        .filter(Boolean)
+        .map((name) => ({ name }));
+    }
+
+    if (friends.length === 0 || friends.length > 15) {
+      setNotice("Add between 1 and 15 friends.");
+      return;
+    }
 
     setBusy(true);
     setNotice(null);
@@ -162,24 +197,85 @@ export function CartSidebar({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 409 && data.existing_share_path) {
-          setSplitSharePaths((prev) => ({
+        if (res.status === 409 && data.existing_share_path && data.split_link) {
+          setSplitLinksByOrder((prev) => ({
             ...prev,
-            [orderId]: data.existing_share_path,
+            [orderId]: {
+              id: data.split_link.id,
+              sharePath: data.existing_share_path,
+              ...summarizeShares(data.split_link.shares || []),
+            },
           }));
           setSplitOrderId(null);
         }
         setNotice(data.error || "Could not create split payment link.");
         return;
       }
-      setSplitSharePaths((prev) => ({ ...prev, [orderId]: data.share_path }));
-      setSplitShareStatus((prev) => ({
+      setSplitLinksByOrder((prev) => ({
         ...prev,
-        [orderId]: { paidFriends: 0, totalFriends: friends.length },
+        [orderId]: {
+          id: data.split_link.id,
+          sharePath: data.share_path,
+          ...summarizeShares(data.split_link.shares || []),
+        },
       }));
       setSplitOrderId(null);
-      setSplitFriendNames("");
-      setSplitCustomAmount("");
+      setSplitFriends([{ name: "", amount: "" }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addFriendToExistingSplit(orderId: string) {
+    const existing = splitLinksByOrder[orderId];
+    if (!existing) return;
+
+    const names = addFriendName
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      setNotice("Enter the friend's name to add.");
+      return;
+    }
+    const amt = Number(addFriendAmount);
+    if (names.length > 1 && amt > 0) {
+      setNotice("Leave amount blank when adding multiple friends at once.");
+      return;
+    }
+
+    const friends = names.map((name) => ({
+      name,
+      ...(names.length === 1 && amt > 0 ? { amount: Math.round(amt) } : {}),
+    }));
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/split-links/${encodeURIComponent(existing.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ friends }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "Could not add friend to split link.");
+        return;
+      }
+      setSplitLinksByOrder((prev) => ({
+        ...prev,
+        [orderId]: {
+          id: existing.id,
+          sharePath: data.share_path || existing.sharePath,
+          ...summarizeShares(data.shares || []),
+        },
+      }));
+      setAddFriendOrderId(null);
+      setAddFriendName("");
+      setAddFriendAmount("");
     } finally {
       setBusy(false);
     }
@@ -724,24 +820,44 @@ export function CartSidebar({
                         Reorder
                       </button>
                       {order.status !== "CANCELLED" &&
-                        (splitSharePaths[order.order_id] ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {splitShareStatus[order.order_id]
-                              ? `Pay Link (${splitShareStatus[order.order_id].paidFriends}/${splitShareStatus[order.order_id].totalFriends} paid)`
-                              : "Pay Link Created"}
-                          </span>
+                        (splitLinksByOrder[order.order_id] ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {`Pay Link (${splitLinksByOrder[order.order_id].paidFriends}/${splitLinksByOrder[order.order_id].totalFriends} paid)`}
+                            </span>
+                            {splitLinksByOrder[order.order_id].hostAmount > 0 &&
+                              splitLinksByOrder[order.order_id].totalFriends <
+                                15 && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setAddFriendOrderId(
+                                      addFriendOrderId === order.order_id
+                                        ? null
+                                        : order.order_id
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-orange-600 hover:underline"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add Friend
+                                </button>
+                              )}
+                          </>
                         ) : (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() =>
+                            onClick={() => {
                               setSplitOrderId(
                                 splitOrderId === order.order_id
                                   ? null
                                   : order.order_id
-                              )
-                            }
+                              );
+                              setSplitFriends([{ name: "", amount: "" }]);
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:underline"
                           >
                             <Share2 className="h-3 w-3" />
@@ -761,48 +877,163 @@ export function CartSidebar({
                     </div>
 
                     {splitOrderId === order.order_id &&
-                      !splitSharePaths[order.order_id] && (
-                      <div className="mt-2 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                        <input
-                          type="text"
-                          value={splitFriendNames}
-                          onChange={(e) => setSplitFriendNames(e.target.value)}
-                          placeholder="Friend name(s), comma-separated (e.g. Tom, Riya)"
-                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
-                        />
-                        <input
-                          type="number"
-                          min={1}
-                          value={splitCustomAmount}
-                          onChange={(e) => setSplitCustomAmount(e.target.value)}
-                          placeholder="Optional friend ₹ share (blank = equal split)"
-                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => createSplitPayLink(order.order_id)}
-                          className="w-full rounded bg-slate-900 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                        >
-                          Create Payment Link
-                        </button>
-                      </div>
-                    )}
+                      !splitLinksByOrder[order.order_id] && (
+                        <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                          <div className="space-y-1.5">
+                            {splitFriends.map((friend, idx) => (
+                              <div key={idx} className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  value={friend.name}
+                                  onChange={(e) => {
+                                    const next = [...splitFriends];
+                                    next[idx] = {
+                                      ...next[idx],
+                                      name: e.target.value,
+                                    };
+                                    setSplitFriends(next);
+                                  }}
+                                  placeholder={
+                                    idx === 0
+                                      ? "Friend name (or Tom, Riya)"
+                                      : `Friend ${idx + 1} name`
+                                  }
+                                  className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={friend.amount}
+                                  onChange={(e) => {
+                                    const next = [...splitFriends];
+                                    next[idx] = {
+                                      ...next[idx],
+                                      amount: e.target.value,
+                                    };
+                                    setSplitFriends(next);
+                                  }}
+                                  placeholder="₹ auto"
+                                  className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                                />
+                                {splitFriends.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSplitFriends(
+                                        splitFriends.filter((_, i) => i !== idx)
+                                      )
+                                    }
+                                    className="px-1 text-xs text-slate-400 hover:text-rose-600"
+                                    title="Remove friend"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-slate-500">
+                            <button
+                              type="button"
+                              disabled={splitFriends.length >= 15}
+                              onClick={() =>
+                                setSplitFriends([
+                                  ...splitFriends,
+                                  { name: "", amount: "" },
+                                ])
+                              }
+                              className="inline-flex items-center gap-0.5 font-semibold text-orange-600 hover:underline disabled:opacity-40"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add another friend
+                            </button>
+                            <span>
+                              {splitFriends.some((f) => Number(f.amount) > 0)
+                                ? `Your share: ₹${Math.max(
+                                    0,
+                                    order.total_amount -
+                                      splitFriends.reduce(
+                                        (s, f) =>
+                                          s + (Math.round(Number(f.amount)) || 0),
+                                        0
+                                      )
+                                  )}`
+                                : `Equal across ${
+                                    Math.max(
+                                      1,
+                                      splitFriends
+                                        .flatMap((f) => f.name.split(","))
+                                        .map((n) => n.trim())
+                                        .filter(Boolean).length
+                                    ) + 1
+                                  } people`}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => createSplitPayLink(order.order_id)}
+                            className="w-full rounded bg-slate-900 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                          >
+                            Create Single Split Link
+                          </button>
+                        </div>
+                      )}
 
-                    {splitSharePaths[order.order_id] && (
+                    {addFriendOrderId === order.order_id &&
+                      splitLinksByOrder[order.order_id] && (
+                        <div className="mt-2 space-y-1.5 rounded-lg border border-orange-200 bg-orange-50/60 p-2">
+                          <div className="text-[10px] text-slate-600">
+                            Add onto this same link (allocated from your ₹
+                            {splitLinksByOrder[order.order_id].hostAmount} share).
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={addFriendName}
+                              onChange={(e) => setAddFriendName(e.target.value)}
+                              placeholder="Friend name (or comma-separated)"
+                              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={splitLinksByOrder[order.order_id].hostAmount}
+                              value={addFriendAmount}
+                              onChange={(e) =>
+                                setAddFriendAmount(e.target.value)
+                              }
+                              placeholder="₹ auto"
+                              className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              addFriendToExistingSplit(order.order_id)
+                            }
+                            className="w-full rounded bg-orange-600 py-1 text-[11px] font-semibold text-white hover:bg-orange-700"
+                          >
+                            Add to Existing Link
+                          </button>
+                        </div>
+                      )}
+
+                    {splitLinksByOrder[order.order_id] && (
                       <div className="mt-1.5 flex items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1">
                         <a
-                          href={splitSharePaths[order.order_id]}
+                          href={splitLinksByOrder[order.order_id].sharePath}
                           target="_blank"
                           rel="noreferrer"
                           className="truncate font-mono text-[10px] text-emerald-800 hover:underline"
                         >
-                          {splitSharePaths[order.order_id]}
+                          {splitLinksByOrder[order.order_id].sharePath}
                         </a>
                         <button
                           type="button"
                           onClick={() => {
-                            const full = `${window.location.origin}${splitSharePaths[order.order_id]}`;
+                            const full = `${window.location.origin}${splitLinksByOrder[order.order_id].sharePath}`;
                             navigator.clipboard.writeText(full);
                             setCopiedSplitId(order.order_id);
                             setTimeout(() => setCopiedSplitId(null), 2000);

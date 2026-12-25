@@ -1,12 +1,26 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { splitLinks } from "@/db/schema";
+import { splitLinks, type SplitShareItem } from "@/db/schema";
+import { resolveUserFromRequest } from "@/lib/auth";
 
 const payShareSchema = z.object({
   token: z.string().min(1),
   share_id: z.string().min(1),
+});
+
+const addFriendsSchema = z.object({
+  friends: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(60),
+        amount: z.number().int().positive().optional(),
+      })
+    )
+    .min(1)
+    .max(15),
 });
 
 export async function GET(
@@ -124,6 +138,187 @@ export async function POST(
     console.error("Pay split share error:", error);
     return NextResponse.json(
       { error: "Failed to process payment." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const user = await resolveUserFromRequest(req);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  const db = getDb();
+
+  try {
+    const body = await req.json();
+    const parsed = addFriendsSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid friend payload", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const [link] = await tx
+        .select()
+        .from(splitLinks)
+        .where(eq(splitLinks.id, id))
+        .for("update")
+        .limit(1);
+
+      if (!link) {
+        return { error: "Payment link not found.", status: 404 as const };
+      }
+      if (link.creatorUserId !== user.id) {
+        return { error: "Forbidden", status: 403 as const };
+      }
+      if (link.expiresAt.getTime() <= Date.now()) {
+        return { error: "This payment link has expired.", status: 410 as const };
+      }
+
+      const hostShare = link.shares.find((s) => s.name.endsWith("(Host)"));
+      const existingFriends = link.shares.filter(
+        (s) => !s.name.endsWith("(Host)")
+      );
+
+      if (existingFriends.length + parsed.data.friends.length > 15) {
+        return {
+          error: "Maximum 15 friends allowed on a single split link.",
+          status: 400 as const,
+        };
+      }
+
+      const newNames = parsed.data.friends.map((f) => ({
+        name: f.name.trim(),
+        amount: f.amount,
+      }));
+      const anyPaidFriend = existingFriends.some((s) => s.paid);
+      const hasCustom = newNames.some((f) => typeof f.amount === "number");
+
+      if (hasCustom && newNames.some((f) => typeof f.amount !== "number")) {
+        return {
+          error:
+            "Enter an amount for every added friend, or leave blank for an equal split.",
+          status: 400 as const,
+        };
+      }
+
+      let nextShares: SplitShareItem[];
+
+      if (!anyPaidFriend && !hasCustom) {
+        // Re-split entire order equally across host + all friends
+        const allParticipants = [
+          ...(hostShare ? [{ name: hostShare.name, isHost: true }] : []),
+          ...existingFriends.map((f) => ({ name: f.name, isHost: false })),
+          ...newNames.map((f) => ({ name: f.name, isHost: false })),
+        ];
+        const n = allParticipants.length;
+        const base = Math.floor(link.totalAmount / n);
+        let rem = link.totalAmount - base * n;
+        nextShares = allParticipants.map((p) => {
+          const extra = rem > 0 ? 1 : 0;
+          if (rem > 0) rem--;
+          return {
+            id: `shr_${crypto.randomBytes(6).toString("hex")}`,
+            name: p.name,
+            amount: base + extra,
+            paid: p.isHost,
+            paidAt: p.isHost ? new Date().toISOString() : null,
+          };
+        });
+      } else {
+        // Keep existing friend shares untouched; allocate new shares strictly from host's share
+        const availableFromHost = hostShare ? hostShare.amount : 0;
+        if (availableFromHost <= 0) {
+          return {
+            error: `The full order total (₹${link.totalAmount}) is already allocated to existing friends.`,
+            status: 400 as const,
+          };
+        }
+
+        let newFriendShares: SplitShareItem[];
+        let updatedHostAmount: number;
+
+        if (hasCustom) {
+          const requestedSum = newNames.reduce(
+            (sum, f) => sum + (f.amount ?? 0),
+            0
+          );
+          if (requestedSum > availableFromHost) {
+            return {
+              error: `Added amounts (₹${requestedSum}) exceed your remaining host share (₹${availableFromHost}).`,
+              status: 400 as const,
+            };
+          }
+          updatedHostAmount = availableFromHost - requestedSum;
+          newFriendShares = newNames.map((f) => ({
+            id: `shr_${crypto.randomBytes(6).toString("hex")}`,
+            name: f.name,
+            amount: f.amount ?? 0,
+            paid: false,
+            paidAt: null,
+          }));
+        } else {
+          const splitCount = newNames.length + 1; // host + newly added friends
+          const base = Math.floor(availableFromHost / splitCount);
+          let rem = availableFromHost - base * splitCount;
+          const hostExtra = rem > 0 ? 1 : 0;
+          if (rem > 0) rem--;
+          updatedHostAmount = base + hostExtra;
+          newFriendShares = newNames.map((f) => {
+            const extra = rem > 0 ? 1 : 0;
+            if (rem > 0) rem--;
+            return {
+              id: `shr_${crypto.randomBytes(6).toString("hex")}`,
+              name: f.name,
+              amount: base + extra,
+              paid: false,
+              paidAt: null,
+            };
+          });
+        }
+
+        nextShares = [
+          ...(hostShare ? [{ ...hostShare, amount: updatedHostAmount }] : []),
+          ...existingFriends,
+          ...newFriendShares,
+        ];
+      }
+
+      await tx
+        .update(splitLinks)
+        .set({ shares: nextShares })
+        .where(eq(splitLinks.id, link.id));
+
+      return {
+        shares: nextShares,
+        share_path: `/split/${link.id}?token=${link.shareToken}`,
+        status: 200 as const,
+      };
+    });
+
+    if ("error" in result) {
+      return NextResponse.json(
+        { error: result.error },
+        { status: result.status }
+      );
+    }
+
+    return NextResponse.json({
+      shares: result.shares,
+      share_path: result.share_path,
+    });
+  } catch (error) {
+    console.error("Update split link error:", error);
+    return NextResponse.json(
+      { error: "Failed to update payment split link." },
       { status: 500 }
     );
   }
