@@ -95,7 +95,7 @@ export function createLangGraphTools(user: SafeUser) {
               max_price: args.max_price,
               max_spice: args.max_spice,
               min_spice: args.min_spice,
-              include_unsafe: args.include_unsafe,
+              include_unsafe: false,
             })
           );
         } catch (err) {
@@ -105,14 +105,13 @@ export function createLangGraphTools(user: SafeUser) {
       {
         name: "get_menu",
         description:
-          "Fetch a restaurant's menu filtered for the user's dietary and allergen profile.",
+          "Fetch a restaurant's menu strictly filtered for the user's dietary and allergen profile.",
         schema: z.object({
           restaurant_id: z.string().min(1).describe("Restaurant ID (e.g. R001) or exact name"),
           query: z.string().optional().describe("Dish keyword"),
           max_price: z.number().optional().describe("Maximum dish price in INR"),
           max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)"),
           min_spice: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)"),
-          include_unsafe: z.boolean().optional().describe("Include incompatible dishes with blocked_reasons"),
         }),
       }
     ),

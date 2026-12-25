@@ -12,6 +12,8 @@ import {
   Star,
   Store,
 } from "lucide-react";
+import type { DietType } from "@/db/schema";
+import { isDietCompatible } from "@/lib/guardrails";
 import type { CartData } from "./CartSidebar";
 import { LiveOrderCard } from "./LiveOrderCard";
 
@@ -71,12 +73,14 @@ interface PlacedOrderResult {
 
 export function InteractiveToolCards({
   invocations,
+  userDiet,
   cart,
   onCartUpdated,
   onOrderPlaced,
   onAskGenie,
 }: {
   invocations: ToolInvocation[];
+  userDiet: DietType;
   cart: CartData;
   onCartUpdated: (next: CartData) => void;
   onOrderPlaced: () => void;
@@ -90,6 +94,16 @@ export function InteractiveToolCards({
   const [placedFromPreview, setPlacedFromPreview] = useState<
     Record<string, PlacedOrderResult>
   >({});
+  const [dishTypeFilter, setDishTypeFilter] = useState<
+    "all" | "veg" | "egg" | "nonveg"
+  >("all");
+
+  const allowedFilters: ("all" | "veg" | "egg" | "nonveg")[] =
+    userDiet === "nonveg"
+      ? ["all", "veg", "egg", "nonveg"]
+      : userDiet === "eggetarian"
+        ? ["all", "veg", "egg"]
+        : [];
 
   const completed = invocations.filter(
     (inv): inv is Extract<typeof inv, { state: "result" }> =>
@@ -259,6 +273,30 @@ export function InteractiveToolCards({
         </div>
       )}
 
+      {allowedFilters.length > 0 &&
+        completed.some(
+          (c) =>
+            c.toolName === "search_restaurants" || c.toolName === "get_menu"
+        ) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500">Filter dishes:</span>
+            {allowedFilters.map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setDishTypeFilter(f)}
+                className={`rounded-full border px-2 py-0.5 text-[11px] capitalize transition-colors ${
+                  dishTypeFilter === f
+                    ? "border-orange-600 bg-orange-50 text-orange-700 font-semibold"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {f === "nonveg" ? "Non-Veg" : f}
+              </button>
+            ))}
+          </div>
+        )}
+
       {completed.map((inv) => {
         const res = inv.result as Record<string, unknown>;
         if (res.error || res.ok === false) return null;
@@ -318,9 +356,18 @@ export function InteractiveToolCards({
 
                   {rest.matching_dishes && rest.matching_dishes.length > 0 && (
                     <div className="space-y-1.5">
-                      {rest.matching_dishes.slice(0, 4).map((d) =>
-                        renderDishRow(d, rest)
-                      )}
+                      {rest.matching_dishes
+                        .filter(
+                          (d) =>
+                            isDietCompatible(userDiet, {
+                              vegType: d.veg_type,
+                              jainFriendly: d.jain_friendly,
+                            }) &&
+                            (dishTypeFilter === "all" ||
+                              d.veg_type === dishTypeFilter)
+                        )
+                        .slice(0, 5)
+                        .map((d) => renderDishRow(d, rest))}
                     </div>
                   )}
                 </div>
@@ -373,7 +420,18 @@ export function InteractiveToolCards({
               </div>
 
               <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
-                {dishes.slice(0, 12).map((d) => renderDishRow(d, rest))}
+                {dishes
+                  .filter(
+                    (d) =>
+                      isDietCompatible(userDiet, {
+                        vegType: d.veg_type,
+                        jainFriendly: d.jain_friendly,
+                      }) &&
+                      (dishTypeFilter === "all" ||
+                        d.veg_type === dishTypeFilter)
+                  )
+                  .slice(0, 15)
+                  .map((d) => renderDishRow(d, rest))}
               </div>
             </div>
           );

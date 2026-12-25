@@ -1,9 +1,13 @@
+import crypto from "crypto";
 import {
   createDataStreamResponse,
   formatDataStreamPart,
   type JSONValue,
   type Message,
 } from "ai";
+import { and, eq } from "drizzle-orm";
+import { getDb } from "@/db";
+import { chatMessages, conversations } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
 import { getUserPreferenceMemory, viewCart } from "@/lib/commerce";
 import {
@@ -64,12 +68,65 @@ export async function POST(req: Request) {
   const body = (await req.json()) as {
     messages?: (Message & ChatHistoryMessage)[];
     language?: LanguagePreference;
+    conversationId?: string | null;
   };
   const messages = body.messages ?? [];
   const languagePref: LanguagePreference =
     body.language === "regional" || body.language === "hinglish"
       ? body.language
       : "english";
+
+  const db = getDb();
+  let convId = body.conversationId?.trim() || "";
+  if (convId) {
+    const [existing] = await db
+      .select()
+      .from(conversations)
+      .where(and(eq(conversations.id, convId), eq(conversations.userId, user.id)))
+      .limit(1);
+    if (!existing) {
+      convId = "";
+    }
+  }
+
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+  if (!convId) {
+    convId = `conv_${crypto.randomUUID()}`;
+    await db.insert(conversations).values({
+      id: convId,
+      userId: user.id,
+      title: lastUserMsg?.content?.trim().slice(0, 60) || "New Chat",
+    });
+  } else if (lastUserMsg?.content) {
+    const [convRow] = await db
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, convId))
+      .limit(1);
+    await db
+      .update(conversations)
+      .set({
+        updatedAt: new Date(),
+        ...(convRow?.title === "New Chat"
+          ? { title: lastUserMsg.content.trim().slice(0, 60) || "New Chat" }
+          : {}),
+      })
+      .where(eq(conversations.id, convId));
+  }
+
+  if (lastUserMsg) {
+    const userMsgId = lastUserMsg.id || `msg_${crypto.randomUUID()}`;
+    await db
+      .insert(chatMessages)
+      .values({
+        id: userMsgId,
+        conversationId: convId,
+        role: "user",
+        content: lastUserMsg.content || "",
+        toolInvocations: [],
+      })
+      .onConflictDoNothing();
+  }
 
   const [cart, memory] = await Promise.all([
     viewCart(user),
@@ -87,10 +144,23 @@ export async function POST(req: Request) {
         { version: "v2", recursionLimit: 40 }
       );
 
+      let assistantText = "";
+      const toolRecords = new Map<
+        string,
+        {
+          toolCallId: string;
+          toolName: string;
+          args: Record<string, JSONValue>;
+          state: "call" | "result";
+          result?: JSONValue;
+        }
+      >();
+
       for await (const ev of eventStream) {
         if (ev.event === "on_chat_model_stream") {
           const text = extractTextFromChunkContent(ev.data?.chunk?.content);
           if (text) {
+            assistantText += text;
             dataStream.write(formatDataStreamPart("text", text));
           }
         } else if (ev.event === "on_tool_start") {
@@ -105,6 +175,12 @@ export async function POST(req: Request) {
           } else if (typeof rawInput === "object" && rawInput !== null) {
             parsedArgs = rawInput as Record<string, JSONValue>;
           }
+          toolRecords.set(ev.run_id, {
+            toolCallId: ev.run_id,
+            toolName: ev.name,
+            args: parsedArgs,
+            state: "call",
+          });
           dataStream.write(
             formatDataStreamPart("tool_call", {
               toolCallId: ev.run_id,
@@ -113,10 +189,16 @@ export async function POST(req: Request) {
             })
           );
         } else if (ev.event === "on_tool_end") {
+          const parsedResult = parseToolOutput(ev.data?.output);
+          const rec = toolRecords.get(ev.run_id);
+          if (rec) {
+            rec.state = "result";
+            rec.result = parsedResult;
+          }
           dataStream.write(
             formatDataStreamPart("tool_result", {
               toolCallId: ev.run_id,
-              result: parseToolOutput(ev.data?.output),
+              result: parsedResult,
             })
           );
         } else if (ev.event === "on_chain_end" && ev.name === "pre_tool_hook") {
@@ -132,6 +214,14 @@ export async function POST(req: Request) {
           const blocked = output?.blockedToolMessages ?? [];
           for (const b of blocked) {
             const callId = b.tool_call_id || `pre_${ev.run_id}`;
+            const parsedResult = parseToolOutput(b.content);
+            toolRecords.set(callId, {
+              toolCallId: callId,
+              toolName: b.name || "pre_tool_hook",
+              args: {},
+              state: "result",
+              result: parsedResult,
+            });
             dataStream.write(
               formatDataStreamPart("tool_call", {
                 toolCallId: callId,
@@ -142,11 +232,25 @@ export async function POST(req: Request) {
             dataStream.write(
               formatDataStreamPart("tool_result", {
                 toolCallId: callId,
-                result: parseToolOutput(b.content),
+                result: parsedResult,
               })
             );
           }
         }
+      }
+
+      if (assistantText || toolRecords.size > 0) {
+        await db.insert(chatMessages).values({
+          id: `msg_${crypto.randomUUID()}`,
+          conversationId: convId,
+          role: "assistant",
+          content: assistantText,
+          toolInvocations: [...toolRecords.values()],
+        });
+        await db
+          .update(conversations)
+          .set({ updatedAt: new Date() })
+          .where(eq(conversations.id, convId));
       }
 
       dataStream.write(

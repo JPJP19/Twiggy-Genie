@@ -30,8 +30,12 @@ describe("diet guardrails", () => {
   it("enforces veg, eggetarian, and nonveg rules", () => {
     expect(isDietCompatible("veg", { vegType: "veg", jainFriendly: false })).toBe(true);
     expect(isDietCompatible("veg", { vegType: "egg", jainFriendly: false })).toBe(false);
+    expect(isDietCompatible("veg", { vegType: "nonveg", jainFriendly: false })).toBe(false);
+    expect(isDietCompatible("eggetarian", { vegType: "veg", jainFriendly: false })).toBe(true);
     expect(isDietCompatible("eggetarian", { vegType: "egg", jainFriendly: false })).toBe(true);
     expect(isDietCompatible("eggetarian", { vegType: "nonveg", jainFriendly: false })).toBe(false);
+    expect(isDietCompatible("nonveg", { vegType: "veg", jainFriendly: false })).toBe(true);
+    expect(isDietCompatible("nonveg", { vegType: "egg", jainFriendly: false })).toBe(true);
     expect(isDietCompatible("nonveg", { vegType: "nonveg", jainFriendly: false })).toBe(true);
   });
 });

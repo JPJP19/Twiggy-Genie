@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useChat } from "ai/react";
+import { useChat, type Message } from "ai/react";
 import ReactMarkdown from "react-markdown";
 import {
   Send,
@@ -17,6 +17,9 @@ import {
   VolumeX,
   Globe,
   ShoppingBag,
+  MessageSquarePlus,
+  History,
+  Trash2,
 } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 import {
@@ -30,6 +33,12 @@ import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
 import { InteractiveToolCards } from "./InteractiveToolCards";
 import { ProfileModal } from "./ProfileModal";
 import { ToolCallTrace } from "./ToolCallTrace";
+
+interface ConversationItem {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
 
 const EMPTY_CART: CartData = {
   restaurant: null,
@@ -65,6 +74,9 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const [cart, setCart] = useState<CartData>(EMPTY_CART);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [favoriteRestaurants, setFavoriteRestaurants] = useState<string[]>([]);
+  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [language, setLanguage] = useState<LanguagePreference>("english");
@@ -93,9 +105,22 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     }
   }, [user]);
 
-  useEffect(() => {
-    refreshSideState();
-  }, [refreshSideState]);
+  const refreshConversationsList = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await fetch("/api/conversations");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        conversations: ConversationItem[];
+        active_conversation_id: string | null;
+        messages: Message[];
+      };
+      setConversations(data.conversations ?? []);
+      return data;
+    } catch {
+      return undefined;
+    }
+  }, [user]);
 
   const {
     messages,
@@ -109,9 +134,15 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     error,
   } = useChat({
     api: "/api/chat",
-    body: { language },
+    id: "twiggy-genie-chat",
+    body: { language, conversationId: activeConvId },
     onFinish: (message) => {
       refreshSideState();
+      refreshConversationsList().then((data) => {
+        if (!activeConvId && data?.active_conversation_id) {
+          setActiveConvId(data.active_conversation_id);
+        }
+      });
       if (
         voiceReplyEnabled &&
         typeof window !== "undefined" &&
@@ -127,6 +158,63 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
       }
     },
   });
+
+  useEffect(() => {
+    if (!user) return;
+    refreshSideState();
+    refreshConversationsList().then((data) => {
+      if (data?.active_conversation_id) {
+        setActiveConvId(data.active_conversation_id);
+        setMessages(data.messages ?? []);
+      }
+    });
+  }, [user, refreshSideState, refreshConversationsList, setMessages]);
+
+  async function startNewConversation() {
+    if (!user) return;
+    const res = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "New Chat" }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { conversation: ConversationItem };
+      setActiveConvId(data.conversation.id);
+      setMessages([]);
+      setHistoryOpen(false);
+      refreshConversationsList();
+    }
+  }
+
+  async function switchConversation(convId: string) {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}`);
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      conversation: ConversationItem;
+      messages: Message[];
+    };
+    setActiveConvId(data.conversation.id);
+    setMessages(data.messages ?? []);
+    setHistoryOpen(false);
+  }
+
+  async function deleteConversation(convId: string) {
+    const res = await fetch(
+      `/api/conversations/${encodeURIComponent(convId)}`,
+      { method: "DELETE" }
+    );
+    if (!res.ok) return;
+    const updated = await refreshConversationsList();
+    if (convId === activeConvId) {
+      if (updated?.active_conversation_id) {
+        setActiveConvId(updated.active_conversation_id);
+        setMessages(updated.messages ?? []);
+      } else {
+        setActiveConvId(null);
+        setMessages([]);
+      }
+    }
+  }
 
   function toggleVoiceInput() {
     if (typeof window === "undefined") return;
@@ -171,6 +259,8 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     setUser(null);
     setCart(EMPTY_CART);
     setOrders([]);
+    setConversations([]);
+    setActiveConvId(null);
     setMessages([]);
   }
 
@@ -186,13 +276,13 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
 
   return (
     <div className="flex h-screen flex-col bg-slate-50">
-      <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600 text-white">
             <UtensilsCrossed className="h-4 w-4" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold text-slate-900">
                 Twiggy Genie
               </span>
@@ -213,7 +303,76 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={startNewConversation}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-orange-50 border border-orange-200 px-2.5 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-100"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            <span>New Chat</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Chats ({conversations.length})</span>
+            </button>
+
+            {historyOpen && (
+              <div className="absolute right-0 z-50 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  <span>Saved Conversations</span>
+                  <button
+                    type="button"
+                    onClick={startNewConversation}
+                    className="text-orange-600 hover:underline normal-case"
+                  >
+                    + New
+                  </button>
+                </div>
+                {conversations.length === 0 ? (
+                  <p className="px-2 py-3 text-xs text-slate-400">
+                    No saved chats yet.
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto space-y-1">
+                    {conversations.map((c) => (
+                      <div
+                        key={c.id}
+                        className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                          c.id === activeConvId
+                            ? "bg-orange-50 text-orange-900 font-semibold"
+                            : "hover:bg-slate-50 text-slate-700"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => switchConversation(c.id)}
+                          className="min-w-0 flex-1 truncate text-left"
+                        >
+                          {c.title}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteConversation(c.id)}
+                          title="Delete conversation"
+                          className="shrink-0 rounded p-1 text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
             <Globe className="h-3.5 w-3.5 text-slate-500" />
             <select
@@ -231,6 +390,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
               <option value="hinglish">Hinglish</option>
             </select>
           </div>
+
           <button
             type="button"
             onClick={() => setMobileCartOpen((v) => !v)}
@@ -239,6 +399,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
             <ShoppingBag className="h-3.5 w-3.5 text-orange-600" />
             <span>{cart.item_count}</span>
           </button>
+
           <button
             type="button"
             onClick={() => setProfileOpen(true)}
@@ -273,8 +434,9 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                   {mealSuggestion.period}: {mealSuggestion.greeting}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Every dish is filtered against your{" "}
-                  <strong>{user.diet}</strong> profile
+                  {user.diet === "nonveg"
+                    ? "Your profile shows veg, egg, and non-veg dishes"
+                    : `Strictly filtered for your ${user.diet} profile (no non-veg dishes)`}
                   {user.allergens.length > 0
                     ? ` and blocks ${user.allergens.join(", ")}`
                     : ""}
@@ -371,6 +533,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                     {!isUser && invocations.length > 0 && (
                       <InteractiveToolCards
                         invocations={invocations}
+                        userDiet={user.diet}
                         cart={cart}
                         onCartUpdated={setCart}
                         onOrderPlaced={refreshSideState}

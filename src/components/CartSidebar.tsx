@@ -13,7 +13,9 @@ import {
   Users,
   Copy,
   Check,
+  RotateCcw,
 } from "lucide-react";
+import { LiveOrderCard } from "./LiveOrderCard";
 
 export interface CartData {
   restaurant: {
@@ -217,6 +219,35 @@ export function CartSidebar({
       setBusy(false);
     }
   }
+
+  async function handleReorder(orderId: string) {
+    setBusy(true);
+    setNotice(null);
+    setPreviewConfId(null);
+    try {
+      const res = await fetch(
+        `/api/orders/${encodeURIComponent(orderId)}/reorder`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "Could not reorder.");
+        return;
+      }
+      onCartUpdated(data.cart);
+      if (data.skipped && data.skipped.length > 0) {
+        setNotice(
+          `Skipped ${data.skipped.length} item(s) blocked by current profile/restaurant rules.`
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeOrders = orders.filter(
+    (o) => o.status !== "DELIVERED" && o.status !== "CANCELLED"
+  );
 
   return (
     <aside className="flex h-full flex-col border-l border-slate-200 bg-white">
@@ -464,9 +495,37 @@ export function CartSidebar({
           )}
         </div>
 
+        {activeOrders.length > 0 && (
+          <div className="border-t border-slate-200 pt-4 space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-orange-600">
+              Active Order Tracking
+            </h3>
+            {activeOrders.map((order) => (
+              <div key={order.order_id} className="space-y-1.5">
+                <LiveOrderCard
+                  orderId={order.order_id}
+                  initialStatus={order.status}
+                  restaurantName={order.restaurant_name}
+                  totalAmount={order.total_amount}
+                  etaMinutes={order.eta_minutes}
+                  onStatusChange={onRefresh}
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleCancelOrder(order.order_id)}
+                  className="text-[11px] font-medium text-rose-600 hover:underline pl-1"
+                >
+                  Cancel {order.order_id}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="border-t border-slate-200 pt-4">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Recent Orders
+            Order History
           </h3>
           {orders.length === 0 ? (
             <p className="mt-2 text-xs text-slate-400">No orders placed yet.</p>
@@ -478,7 +537,7 @@ export function CartSidebar({
                 return (
                   <div
                     key={order.order_id}
-                    className="rounded-lg border border-slate-200 p-2.5 text-xs"
+                    className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-900">
@@ -496,19 +555,37 @@ export function CartSidebar({
                         {order.status.replace(/_/g, " ")}
                       </span>
                     </div>
-                    <div className="mt-1 text-[11px] text-slate-600">
+                    <div className="text-[11px] font-medium text-slate-700">
                       {order.restaurant_name} • ₹{order.total_amount}
                     </div>
-                    {canCancel && (
+                    {order.items.length > 0 && (
+                      <div className="text-[11px] text-slate-500">
+                        {order.items
+                          .map((i) => `${i.quantity}× ${i.name}`)
+                          .join(", ")}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-3 pt-0.5">
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => handleCancelOrder(order.order_id)}
-                        className="mt-1.5 text-[11px] font-medium text-rose-600 hover:underline"
+                        onClick={() => handleReorder(order.order_id)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-600 hover:underline"
                       >
-                        Cancel order
+                        <RotateCcw className="h-3 w-3" />
+                        Reorder
                       </button>
-                    )}
+                      {canCancel && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleCancelOrder(order.order_id)}
+                          className="text-[11px] font-medium text-rose-600 hover:underline"
+                        >
+                          Cancel order
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
