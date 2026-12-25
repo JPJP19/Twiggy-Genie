@@ -221,12 +221,33 @@ export async function PATCH(
   }
 
   const body = (await req.json().catch(() => ({}))) as {
-    restaurant_id?: string;
+    restaurant_id?: string | null;
+    clear_items?: boolean;
     deadline_minutes?: number;
   };
 
   const updates: Partial<typeof groupOrders.$inferInsert> = {};
-  if (body.restaurant_id) {
+  let shouldClearItems = false;
+
+  if (body.restaurant_id === null) {
+    const existingItems = await db
+      .select({ id: groupOrderItems.id })
+      .from(groupOrderItems)
+      .where(eq(groupOrderItems.groupOrderId, group.id));
+
+    if (existingItems.length > 0 && !body.clear_items) {
+      return NextResponse.json(
+        {
+          error:
+            "Group bag currently has items from this restaurant. Confirm switching to clear existing items.",
+          requires_clear_confirmation: true,
+        },
+        { status: 409 }
+      );
+    }
+    updates.restaurantId = null;
+    shouldClearItems = existingItems.length > 0 && Boolean(body.clear_items);
+  } else if (typeof body.restaurant_id === "string" && body.restaurant_id.trim()) {
     const [rest] = await db
       .select()
       .from(restaurants)
@@ -238,8 +259,26 @@ export async function PATCH(
         { status: 400 }
       );
     }
+    if (group.restaurantId && group.restaurantId !== rest.id) {
+      const existingItems = await db
+        .select({ id: groupOrderItems.id })
+        .from(groupOrderItems)
+        .where(eq(groupOrderItems.groupOrderId, group.id));
+      if (existingItems.length > 0 && !body.clear_items) {
+        return NextResponse.json(
+          {
+            error:
+              "Group bag currently has items from another restaurant. Confirm switching to clear existing items.",
+            requires_clear_confirmation: true,
+          },
+          { status: 409 }
+        );
+      }
+      shouldClearItems = existingItems.length > 0 && Boolean(body.clear_items);
+    }
     updates.restaurantId = rest.id;
   }
+
   if (
     typeof body.deadline_minutes === "number" &&
     body.deadline_minutes >= 5 &&
@@ -250,9 +289,20 @@ export async function PATCH(
     );
   }
 
-  await db
-    .update(groupOrders)
-    .set(updates)
-    .where(eq(groupOrders.id, group.id));
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ error: "No updates provided." }, { status: 400 });
+  }
+
+  await db.transaction(async (tx) => {
+    if (shouldClearItems) {
+      await tx
+        .delete(groupOrderItems)
+        .where(eq(groupOrderItems.groupOrderId, group.id));
+    }
+    await tx
+      .update(groupOrders)
+      .set(updates)
+      .where(eq(groupOrders.id, group.id));
+  });
   return NextResponse.json({ ok: true });
 }
