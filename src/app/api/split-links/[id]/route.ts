@@ -77,6 +77,7 @@ export async function POST(
         .select()
         .from(splitLinks)
         .where(eq(splitLinks.id, id))
+        .for("update")
         .limit(1);
 
       if (!link) {

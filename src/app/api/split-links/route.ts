@@ -25,6 +25,30 @@ const createSplitSchema = z.object({
   include_host: z.boolean().default(true),
 });
 
+export async function GET(req: Request) {
+  const user = await resolveUserFromRequest(req);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(splitLinks)
+    .where(eq(splitLinks.creatorUserId, user.id));
+
+  return NextResponse.json({
+    split_links: rows.map((row) => ({
+      id: row.id,
+      order_id: row.orderId,
+      share_path: `/split/${row.id}?token=${row.shareToken}`,
+      total_amount: row.totalAmount,
+      shares: row.shares,
+      expires_at: row.expiresAt.toISOString(),
+    })),
+  });
+}
+
 export async function POST(req: Request) {
   const user = await resolveUserFromRequest(req);
   if (!user) {
@@ -55,6 +79,30 @@ export async function POST(req: Request) {
 
     if (!order) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+    if (order.status === "CANCELLED") {
+      return NextResponse.json(
+        { error: "Cancelled orders cannot be split." },
+        { status: 400 }
+      );
+    }
+
+    const [existing] = await db
+      .select()
+      .from(splitLinks)
+      .where(eq(splitLinks.orderId, order.id))
+      .limit(1);
+
+    if (existing) {
+      return NextResponse.json(
+        {
+          error:
+            "A split payment link already exists for this order. Share the existing link instead of creating another.",
+          existing_share_path: `/split/${existing.id}?token=${existing.shareToken}`,
+          split_link: existing,
+        },
+        { status: 409 }
+      );
     }
 
     const items = await db
@@ -148,6 +196,16 @@ export async function POST(req: Request) {
       share_path: `/split/${id}?token=${shareToken}`,
     });
   } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "23505") {
+      return NextResponse.json(
+        {
+          error:
+            "A split payment link already exists for this order. Share the existing link instead.",
+        },
+        { status: 409 }
+      );
+    }
     console.error("Create split link error:", error);
     return NextResponse.json(
       { error: "Failed to create payment split link." },

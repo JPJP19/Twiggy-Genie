@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ShoppingBag,
   Trash2,
@@ -82,10 +82,62 @@ export function CartSidebar({
   const [splitOrderId, setSplitOrderId] = useState<string | null>(null);
   const [splitFriendNames, setSplitFriendNames] = useState("");
   const [splitCustomAmount, setSplitCustomAmount] = useState("");
-  const [splitSharePaths, setSplitSharePaths] = useState<Record<string, string>>({});
+  const [splitSharePaths, setSplitSharePaths] = useState<
+    Record<string, string>
+  >({});
+  const [splitShareStatus, setSplitShareStatus] = useState<
+    Record<string, { paidFriends: number; totalFriends: number }>
+  >({});
   const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/split-links")
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            split_links?: {
+              order_id: string;
+              share_path: string;
+              shares: { name: string; paid: boolean }[];
+            }[];
+          } | null
+        ) => {
+          if (!active || !data?.split_links) return;
+          const nextPaths: Record<string, string> = {};
+          const nextStatus: Record<
+            string,
+            { paidFriends: number; totalFriends: number }
+          > = {};
+          for (const link of data.split_links) {
+            nextPaths[link.order_id] = link.share_path;
+            const friendShares = (link.shares || []).filter(
+              (s) => !s.name.endsWith("(Host)")
+            );
+            nextStatus[link.order_id] = {
+              paidFriends: friendShares.filter((s) => s.paid).length,
+              totalFriends: friendShares.length,
+            };
+          }
+          setSplitSharePaths(nextPaths);
+          setSplitShareStatus(nextStatus);
+        }
+      )
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [orders.length]);
+
   async function createSplitPayLink(orderId: string) {
+    if (splitSharePaths[orderId]) {
+      setNotice(
+        "A split payment link already exists for this order. Share the existing link below."
+      );
+      setSplitOrderId(null);
+      return;
+    }
     const names = splitFriendNames
       .split(",")
       .map((s) => s.trim())
@@ -110,10 +162,21 @@ export function CartSidebar({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.existing_share_path) {
+          setSplitSharePaths((prev) => ({
+            ...prev,
+            [orderId]: data.existing_share_path,
+          }));
+          setSplitOrderId(null);
+        }
         setNotice(data.error || "Could not create split payment link.");
         return;
       }
       setSplitSharePaths((prev) => ({ ...prev, [orderId]: data.share_path }));
+      setSplitShareStatus((prev) => ({
+        ...prev,
+        [orderId]: { paidFriends: 0, totalFriends: friends.length },
+      }));
       setSplitOrderId(null);
       setSplitFriendNames("");
       setSplitCustomAmount("");
@@ -660,23 +723,31 @@ export function CartSidebar({
                         <RotateCcw className="h-3 w-3" />
                         Reorder
                       </button>
-                      {order.status !== "CANCELLED" && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            setSplitOrderId(
-                              splitOrderId === order.order_id
-                                ? null
-                                : order.order_id
-                            )
-                          }
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:underline"
-                        >
-                          <Share2 className="h-3 w-3" />
-                          Send Pay Link
-                        </button>
-                      )}
+                      {order.status !== "CANCELLED" &&
+                        (splitSharePaths[order.order_id] ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                            <CheckCircle2 className="h-3 w-3" />
+                            {splitShareStatus[order.order_id]
+                              ? `Pay Link (${splitShareStatus[order.order_id].paidFriends}/${splitShareStatus[order.order_id].totalFriends} paid)`
+                              : "Pay Link Created"}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setSplitOrderId(
+                                splitOrderId === order.order_id
+                                  ? null
+                                  : order.order_id
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:underline"
+                          >
+                            <Share2 className="h-3 w-3" />
+                            Send Pay Link
+                          </button>
+                        ))}
                       {canCancel && (
                         <button
                           type="button"
@@ -689,13 +760,14 @@ export function CartSidebar({
                       )}
                     </div>
 
-                    {splitOrderId === order.order_id && (
+                    {splitOrderId === order.order_id &&
+                      !splitSharePaths[order.order_id] && (
                       <div className="mt-2 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
                         <input
                           type="text"
                           value={splitFriendNames}
                           onChange={(e) => setSplitFriendNames(e.target.value)}
-                          placeholder="Friend name(s), e.g. Rohan"
+                          placeholder="Friend name(s), comma-separated (e.g. Tom, Riya)"
                           className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
                         />
                         <input
