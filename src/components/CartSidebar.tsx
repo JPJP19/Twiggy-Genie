@@ -1,0 +1,521 @@
+"use client";
+
+import { useState } from "react";
+import {
+  ShoppingBag,
+  Trash2,
+  Plus,
+  Minus,
+  Clock,
+  ShieldAlert,
+  CheckCircle2,
+  RefreshCw,
+  Users,
+  Copy,
+  Check,
+} from "lucide-react";
+
+export interface CartData {
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    is_open: boolean;
+  } | null;
+  items: {
+    dish_id: string;
+    name: string;
+    veg_type: "veg" | "egg" | "nonveg";
+    jain_friendly: boolean;
+    spice_level: number;
+    allergens: string[];
+    unit_price: number;
+    quantity: number;
+    line_total: number;
+  }[];
+  item_count: number;
+  total_amount: number;
+  eta_minutes: number;
+  user_budget: number;
+  over_budget: boolean;
+  requires_high_value_confirm: boolean;
+}
+
+export interface OrderSummary {
+  order_id: string;
+  status: string;
+  restaurant_name: string;
+  total_amount: number;
+  eta_minutes: number;
+  placed_at: string;
+  items: { dish_id: string; name: string; quantity: number; unit_price: number }[];
+}
+
+export function CartSidebar({
+  cart,
+  orders,
+  onCartUpdated,
+  onOrderPlaced,
+  onRefresh,
+}: {
+  cart: CartData;
+  orders: OrderSummary[];
+  onCartUpdated: (next: CartData) => void;
+  onOrderPlaced: () => void;
+  onRefresh: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [previewConfId, setPreviewConfId] = useState<string | null>(null);
+  const [highValueAck, setHighValueAck] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [groupSharePath, setGroupSharePath] = useState<string | null>(null);
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const [copiedGroup, setCopiedGroup] = useState(false);
+
+  async function startGroupOrder() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/group-orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurant_id: cart.restaurant?.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "Could not start group order.");
+        return;
+      }
+      setGroupId(data.group_order.id);
+      setGroupSharePath(data.share_path);
+      setCopiedGroup(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pullGroupOrder() {
+    if (!groupId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/group-orders/${encodeURIComponent(groupId)}/checkout`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "Could not import group items.");
+        return;
+      }
+      onCartUpdated(data.cart);
+      if (data.skipped && data.skipped.length > 0) {
+        setNotice(
+          `Imported group order; skipped ${data.skipped.length} item(s) blocked by your diet/allergen profile.`
+        );
+      }
+      setGroupSharePath(null);
+      setGroupId(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateQty(dishId: string, quantity: number) {
+    setBusy(true);
+    setNotice(null);
+    setPreviewConfId(null);
+    setHighValueAck(false);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dish_id: dishId, quantity, mode: "set" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        onCartUpdated(data);
+      } else {
+        setNotice(data.message || "Could not update cart.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearAll() {
+    setBusy(true);
+    setNotice(null);
+    setPreviewConfId(null);
+    try {
+      const res = await fetch("/api/cart", { method: "DELETE" });
+      if (res.ok) {
+        onCartUpdated(await res.json());
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePreview() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/orders/preview", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.message || "Preview failed.");
+        return;
+      }
+      setPreviewConfId(data.confirmation_id);
+      setHighValueAck(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePlaceOrder() {
+    if (!previewConfId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirmation_id: previewConfId,
+          high_value_confirmed: cart.requires_high_value_confirm
+            ? highValueAck
+            : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.message || "Order could not be placed.");
+        return;
+      }
+      setPreviewConfId(null);
+      setHighValueAck(false);
+      onOrderPlaced();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelOrder(orderId: string) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        onRefresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <aside className="flex h-full flex-col border-l border-slate-200 bg-white">
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <ShoppingBag className="h-4 w-4 text-orange-600" />
+          <h2 className="text-sm font-semibold text-slate-900">Live Cart</h2>
+          {cart.item_count > 0 && (
+            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
+              {cart.item_count}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onRefresh}
+            title="Refresh cart and orders"
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+          {cart.items.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={clearAll}
+              title="Clear cart"
+              className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {cart.items.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
+            <ShoppingBag className="mx-auto h-7 w-7 text-slate-300" />
+            <p className="mt-2 text-xs font-medium text-slate-600">
+              Your cart is empty
+            </p>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Ask Genie to search dishes or add items here.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {cart.restaurant && (
+              <div className="rounded-lg bg-slate-50 px-3 py-2 border border-slate-200/80">
+                <div className="text-xs font-semibold text-slate-900">
+                  {cart.restaurant.name}
+                </div>
+                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
+                  <span>{cart.restaurant.city}</span>
+                  <span>•</span>
+                  <span className="flex items-center gap-1">
+                    <Clock className="h-3 w-3" />
+                    ETA {cart.eta_minutes} min
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {cart.items.map((item) => (
+                <div
+                  key={item.dish_id}
+                  className="flex items-center justify-between gap-2 p-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-block h-2.5 w-2.5 shrink-0 rounded-xs border ${
+                          item.veg_type === "veg"
+                            ? "border-emerald-600 bg-emerald-500"
+                            : item.veg_type === "egg"
+                              ? "border-amber-600 bg-amber-500"
+                              : "border-rose-600 bg-rose-500"
+                        }`}
+                      />
+                      <span className="truncate text-xs font-medium text-slate-900">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      ₹{item.unit_price} × {item.quantity} = ₹{item.line_total}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1 py-0.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => updateQty(item.dish_id, item.quantity - 1)}
+                      className="rounded p-1 text-slate-600 hover:bg-white"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="w-5 text-center text-xs font-semibold text-slate-800">
+                      {item.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => updateQty(item.dish_id, item.quantity + 1)}
+                      className="rounded p-1 text-slate-600 hover:bg-white"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {cart.over_budget && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Cart total (₹{cart.total_amount}) is above your default budget
+                  (₹{cart.user_budget}).
+                </span>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between text-sm font-bold text-slate-900">
+                <span>Total</span>
+                <span>₹{cart.total_amount}</span>
+              </div>
+
+              {!previewConfId ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handlePreview}
+                  className="w-full rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Preview Order
+                </button>
+              ) : (
+                <div className="space-y-2 border-t border-slate-200 pt-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Preview ready ({previewConfId.slice(0, 14)}…)</span>
+                  </div>
+
+                  {cart.requires_high_value_confirm && (
+                    <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={highValueAck}
+                        onChange={(e) => setHighValueAck(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        Confirm high-value order above ₹2,000 (₹
+                        {cart.total_amount})
+                      </span>
+                    </label>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      (cart.requires_high_value_confirm && !highValueAck)
+                    }
+                    onClick={handlePlaceOrder}
+                    className="w-full rounded-lg bg-orange-600 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                  >
+                    Confirm & Place Order
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {notice && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {notice}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Users className="h-3.5 w-3.5 text-orange-600" />
+              <span>Group Order</span>
+            </div>
+            {!groupSharePath && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={startGroupOrder}
+                className="rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 hover:bg-slate-100"
+              >
+                Create Link
+              </button>
+            )}
+          </div>
+          {groupSharePath ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                <a
+                  href={groupSharePath}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="truncate font-mono text-[11px] text-orange-600 hover:underline"
+                >
+                  {groupSharePath}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const full = `${window.location.origin}${groupSharePath}`;
+                    navigator.clipboard.writeText(full);
+                    setCopiedGroup(true);
+                    setTimeout(() => setCopiedGroup(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600"
+                >
+                  {copiedGroup ? (
+                    <Check className="h-3 w-3 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={pullGroupOrder}
+                className="w-full rounded-lg bg-slate-900 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+              >
+                Pull Friends&apos; Items Into Cart
+              </button>
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500">
+              Share a link so friends can add dishes to one bag.
+            </p>
+          )}
+        </div>
+
+        <div className="border-t border-slate-200 pt-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Recent Orders
+          </h3>
+          {orders.length === 0 ? (
+            <p className="mt-2 text-xs text-slate-400">No orders placed yet.</p>
+          ) : (
+            <div className="mt-2.5 space-y-2">
+              {orders.map((order) => {
+                const canCancel =
+                  order.status !== "DELIVERED" && order.status !== "CANCELLED";
+                return (
+                  <div
+                    key={order.order_id}
+                    className="rounded-lg border border-slate-200 p-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        {order.order_id}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          order.status === "CANCELLED"
+                            ? "bg-rose-100 text-rose-700"
+                            : order.status === "DELIVERED"
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-orange-100 text-orange-700"
+                        }`}
+                      >
+                        {order.status.replace(/_/g, " ")}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-600">
+                      {order.restaurant_name} • ₹{order.total_amount}
+                    </div>
+                    {canCancel && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleCancelOrder(order.order_id)}
+                        className="mt-1.5 text-[11px] font-medium text-rose-600 hover:underline"
+                      >
+                        Cancel order
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

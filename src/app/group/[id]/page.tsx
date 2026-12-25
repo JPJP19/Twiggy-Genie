@@ -1,0 +1,309 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import Link from "next/link";
+import { Users, Plus, UtensilsCrossed, ArrowLeft } from "lucide-react";
+
+interface GroupPayload {
+  group_order: {
+    id: string;
+    hostName: string;
+    city: string;
+    restaurantId: string | null;
+    status: string;
+  };
+  selected_restaurant: {
+    id: string;
+    name: string;
+    cuisine: string;
+    rating: number;
+    description: string;
+  } | null;
+  open_restaurants: {
+    id: string;
+    name: string;
+    cuisine: string;
+    rating: number;
+  }[];
+  menu: {
+    id: string;
+    name: string;
+    veg_type: string;
+    spice_level: number;
+    allergens: string[];
+    price: number;
+    rating: number;
+  }[];
+  items: {
+    id: string;
+    contributor_name: string;
+    dish_id: string;
+    dish_name: string;
+    unit_price: number;
+    veg_type: string;
+    quantity: number;
+  }[];
+  total_amount: number;
+}
+
+export default function GroupOrderPage() {
+  const params = useParams<{ id: string }>();
+  const groupId = params.id;
+  const [data, setData] = useState<GroupPayload | null>(null);
+  const [friendName, setFriendName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = await fetch(`/api/group-orders/${encodeURIComponent(groupId)}`);
+    if (!res.ok) {
+      setError("Group order link is invalid or expired.");
+      return;
+    }
+    setData(await res.json());
+  }, [groupId]);
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  async function selectRestaurant(restaurantId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/group-orders/${encodeURIComponent(groupId)}/items`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ restaurant_id: restaurantId }),
+        }
+      );
+      if (!res.ok) {
+        const d = await res.json();
+        setError(d.error || "Could not select restaurant.");
+        return;
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addItem(dishId: string) {
+    if (!friendName.trim()) {
+      setError("Please enter your name first before adding dishes.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/group-orders/${encodeURIComponent(groupId)}/items`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contributor_name: friendName.trim(),
+            dish_id: dishId,
+            quantity: 1,
+          }),
+        }
+      );
+      if (!res.ok) {
+        const d = await res.json();
+        setError(d.error || "Could not add dish.");
+        return;
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (error && !data) {
+    return (
+      <div className="mx-auto max-w-lg p-8 text-center">
+        <p className="text-sm text-rose-600">{error}</p>
+        <Link
+          href="/"
+          className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-orange-600 hover:underline"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Twiggy Genie
+        </Link>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="p-8 text-center text-sm text-slate-500">
+        Loading group order...
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white px-4 py-3">
+        <div className="mx-auto flex max-w-5xl items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600 text-white">
+              <UtensilsCrossed className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-sm font-bold text-slate-900">
+                {data.group_order.hostName}&apos;s Group Order ({data.group_order.city})
+              </h1>
+              <p className="text-[11px] text-slate-500">
+                Share code: <code className="font-mono">{data.group_order.id}</code>
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Genie App
+          </Link>
+        </div>
+      </header>
+
+      <main className="mx-auto grid max-w-5xl grid-cols-1 gap-6 p-4 md:grid-cols-12">
+        <section className="md:col-span-7 space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <label className="block text-xs font-semibold text-slate-700">
+              Your name
+            </label>
+            <input
+              type="text"
+              value={friendName}
+              onChange={(e) => setFriendName(e.target.value)}
+              placeholder="e.g. Riya"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+            />
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+
+          {!data.selected_restaurant ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Pick an open restaurant in {data.group_order.city}
+              </h2>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {data.open_restaurants.map((rest) => (
+                  <button
+                    key={rest.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => selectRestaurant(rest.id)}
+                    className="rounded-lg border border-slate-200 p-3 text-left hover:border-orange-400 hover:bg-orange-50/40 transition-colors"
+                  >
+                    <div className="text-xs font-semibold text-slate-900">
+                      {rest.name}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {rest.cuisine} • ★ {rest.rating}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {data.selected_restaurant.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {data.selected_restaurant.cuisine} • ★{" "}
+                  {data.selected_restaurant.rating}
+                </p>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {data.menu.map((dish) => (
+                  <div
+                    key={dish.id}
+                    className="flex items-center justify-between gap-3 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        {dish.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        ₹{dish.price} • {dish.veg_type} • spice {dish.spice_level}/5
+                        {dish.allergens.length > 0
+                          ? ` • allergens: ${dish.allergens.join(", ")}`
+                          : ""}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || data.group_order.status !== "OPEN"}
+                      onClick={() => addItem(dish.id)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className="md:col-span-5">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <Users className="h-4 w-4 text-orange-600" />
+                <span>Group Bag</span>
+              </div>
+              <span className="text-xs font-semibold text-slate-700">
+                ₹{data.total_amount}
+              </span>
+            </div>
+
+            {data.items.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No dishes added yet. Enter your name and add an item.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {data.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between py-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {item.dish_name} × {item.quantity}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Added by {item.contributor_name}
+                      </div>
+                    </div>
+                    <span className="font-semibold text-slate-800">
+                      ₹{item.unit_price * item.quantity}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

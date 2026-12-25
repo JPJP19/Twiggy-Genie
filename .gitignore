@@ -1,0 +1,16 @@
+node_modules
+.next
+out
+build
+dist
+.env
+.env*.local
+.vercel
+coverage
+*.tsbuildinfo
+next-env.d.ts
+eval-report.json
+.neon
+
+.vercel
+.env*

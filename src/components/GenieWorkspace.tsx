@@ -1,0 +1,419 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useChat } from "ai/react";
+import {
+  Send,
+  UtensilsCrossed,
+  User,
+  LogOut,
+  MapPin,
+  ShieldCheck,
+  Sparkles,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import type { SafeUser } from "@/lib/auth";
+import { getTimeOfDaySuggestion } from "@/lib/suggestions";
+import { AuthPanel } from "./AuthPanel";
+import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
+import { LiveOrderCard } from "./LiveOrderCard";
+import { ProfileModal } from "./ProfileModal";
+import { ToolCallTrace } from "./ToolCallTrace";
+
+const EMPTY_CART: CartData = {
+  restaurant: null,
+  items: [],
+  item_count: 0,
+  total_amount: 0,
+  eta_minutes: 0,
+  user_budget: 500,
+  over_budget: false,
+  requires_high_value_confirm: false,
+};
+
+const QUICK_PROMPTS = [
+  "Order something spicy under ₹300 that arrives in 30 minutes",
+  "Kuch teekha aur veg 300 ke andar mangwana hai",
+  "Make it two",
+  "Track my latest order",
+];
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }) {
+  const [user, setUser] = useState<SafeUser | null>(initialUser);
+  const [cart, setCart] = useState<CartData>(EMPTY_CART);
+  const [orders, setOrders] = useState<OrderSummary[]>([]);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const mealSuggestion = getTimeOfDaySuggestion();
+
+  const refreshSideState = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [cartRes, ordersRes] = await Promise.all([
+        fetch("/api/cart"),
+        fetch("/api/orders"),
+      ]);
+      if (cartRes.ok) setCart(await cartRes.json());
+      if (ordersRes.ok) {
+        const data = await ordersRes.json();
+        setOrders(data.orders ?? []);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [user]);
+
+  useEffect(() => {
+    refreshSideState();
+  }, [refreshSideState]);
+
+  const {
+    messages,
+    input,
+    setInput,
+    handleInputChange,
+    handleSubmit,
+    append,
+    isLoading,
+    setMessages,
+    error,
+  } = useChat({
+    api: "/api/chat",
+    onFinish: (message) => {
+      refreshSideState();
+      if (
+        voiceReplyEnabled &&
+        typeof window !== "undefined" &&
+        "speechSynthesis" in window &&
+        message.content
+      ) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(
+          message.content.replace(/[*_`#]/g, "")
+        );
+        utter.lang = "en-IN";
+        window.speechSynthesis.speak(utter);
+      }
+    },
+  });
+
+  function toggleVoiceInput() {
+    if (typeof window === "undefined") return;
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript;
+      if (transcript) {
+        setInput(transcript);
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  }
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setUser(null);
+    setCart(EMPTY_CART);
+    setOrders([]);
+    setMessages([]);
+  }
+
+  if (!user) {
+    return (
+      <AuthPanel
+        onAuthenticated={(nextUser) => {
+          setUser(nextUser);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-screen flex-col bg-slate-50">
+      <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600 text-white">
+            <UtensilsCrossed className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-slate-900">
+                Twiggy Genie
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
+                <ShieldCheck className="h-3 w-3" />
+                {user.diet.toUpperCase()}
+                {user.allergens.length > 0
+                  ? ` • No ${user.allergens.join(", ")}`
+                  : ""}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 text-[11px] text-slate-500">
+              <MapPin className="h-3 w-3" />
+              <span>
+                {user.city} — {user.address}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <User className="h-3.5 w-3.5" />
+            <span>{user.name}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Sign out"
+            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12">
+        <main className="flex min-h-0 flex-col lg:col-span-8">
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {messages.length === 0 && (
+              <div className="mx-auto max-w-xl pt-8 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-100 text-orange-600">
+                  <Sparkles className="h-6 w-6" />
+                </div>
+                <h1 className="mt-3 text-lg font-bold text-slate-900">
+                  What are you craving, {user.name.split(" ")[0]}?
+                </h1>
+                <p className="mt-1 text-xs font-medium text-orange-700">
+                  {mealSuggestion.period}: {mealSuggestion.greeting}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Every dish is filtered against your{" "}
+                  <strong>{user.diet}</strong> profile
+                  {user.allergens.length > 0
+                    ? ` and blocks ${user.allergens.join(", ")}`
+                    : ""}
+                  . Orders are always previewed before placing.
+                </p>
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  {[...mealSuggestion.prompts, ...QUICK_PROMPTS].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() =>
+                        append({ role: "user", content: prompt })
+                      }
+                      className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:border-orange-300 hover:bg-orange-50/50 transition-colors"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {messages.map((m) => {
+              const isUser = m.role === "user";
+              const invocations = m.toolInvocations ?? [];
+              const placedOrders = invocations
+                .filter(
+                  (
+                    inv
+                  ): inv is Extract<typeof inv, { state: "result" }> =>
+                    inv.toolName === "place_order" &&
+                    inv.state === "result" &&
+                    typeof inv.result === "object" &&
+                    inv.result !== null &&
+                    "order_id" in inv.result
+                )
+                .map(
+                  (inv) =>
+                    inv.result as {
+                      order_id: string;
+                      status: string;
+                      restaurant: { name: string };
+                      total_amount: number;
+                      eta_minutes: number;
+                    }
+                );
+
+              return (
+                <div
+                  key={m.id}
+                  className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                      isUser
+                        ? "bg-orange-600 text-white"
+                        : "border border-slate-200 bg-white text-slate-800 shadow-2xs"
+                    }`}
+                  >
+                    {!isUser && invocations.length > 0 && (
+                      <ToolCallTrace invocations={invocations} />
+                    )}
+
+                    {m.content && (
+                      <div className="whitespace-pre-wrap leading-relaxed">
+                        {m.content}
+                      </div>
+                    )}
+
+                    {!isUser &&
+                      placedOrders.map((ord) => (
+                        <LiveOrderCard
+                          key={ord.order_id}
+                          orderId={ord.order_id}
+                          initialStatus={ord.status}
+                          restaurantName={ord.restaurant.name}
+                          totalAmount={ord.total_amount}
+                          etaMinutes={ord.eta_minutes}
+                          onStatusChange={refreshSideState}
+                        />
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            {error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+                {error.message || "Something went wrong talking to Genie."}
+              </div>
+            )}
+
+            <div ref={bottomRef} />
+          </div>
+
+          <form
+            onSubmit={handleSubmit}
+            className="border-t border-slate-200 bg-white p-3"
+          >
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                title={listening ? "Stop listening" : "Voice input"}
+                className={`rounded-xl border p-2.5 transition-colors ${
+                  listening
+                    ? "border-rose-500 bg-rose-50 text-rose-600"
+                    : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {listening ? (
+                  <MicOff className="h-4 w-4" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceReplyEnabled;
+                  setVoiceReplyEnabled(next);
+                  if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                }}
+                title={voiceReplyEnabled ? "Mute spoken replies" : "Speak Genie replies"}
+                className={`rounded-xl border p-2.5 transition-colors ${
+                  voiceReplyEnabled
+                    ? "border-orange-500 bg-orange-50 text-orange-600"
+                    : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {voiceReplyEnabled ? (
+                  <Volume2 className="h-4 w-4" />
+                ) : (
+                  <VolumeX className="h-4 w-4" />
+                )}
+              </button>
+              <input
+                value={input}
+                onChange={handleInputChange}
+                placeholder="Ask Genie in English or Hinglish, or tap the mic..."
+                disabled={isLoading}
+                className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none disabled:bg-slate-50"
+              />
+              <button
+                type="submit"
+                disabled={isLoading || !input.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-50 transition-colors"
+              >
+                <Send className="h-4 w-4" />
+                <span>{isLoading ? "Thinking..." : "Send"}</span>
+              </button>
+            </div>
+          </form>
+        </main>
+
+        <div className="hidden lg:block lg:col-span-4 min-h-0">
+          <CartSidebar
+            cart={cart}
+            orders={orders}
+            onCartUpdated={setCart}
+            onOrderPlaced={refreshSideState}
+            onRefresh={refreshSideState}
+          />
+        </div>
+      </div>
+
+      {profileOpen && (
+        <ProfileModal
+          user={user}
+          onClose={() => setProfileOpen(false)}
+          onSaved={(nextUser) => {
+            setUser(nextUser);
+            refreshSideState();
+          }}
+        />
+      )}
+    </div>
+  );
+}
