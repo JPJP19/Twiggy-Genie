@@ -16,6 +16,7 @@ import {
   Volume2,
   VolumeX,
   Globe,
+  ShoppingBag,
 } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 import {
@@ -26,7 +27,7 @@ import {
 import { getTimeOfDaySuggestion } from "@/lib/suggestions";
 import { AuthPanel } from "./AuthPanel";
 import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
-import { LiveOrderCard } from "./LiveOrderCard";
+import { InteractiveToolCards } from "./InteractiveToolCards";
 import { ProfileModal } from "./ProfileModal";
 import { ToolCallTrace } from "./ToolCallTrace";
 
@@ -63,7 +64,9 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const [user, setUser] = useState<SafeUser | null>(initialUser);
   const [cart, setCart] = useState<CartData>(EMPTY_CART);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
+  const [favoriteRestaurants, setFavoriteRestaurants] = useState<string[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [language, setLanguage] = useState<LanguagePreference>("english");
   const [listening, setListening] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
@@ -83,6 +86,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
       if (ordersRes.ok) {
         const data = await ordersRes.json();
         setOrders(data.orders ?? []);
+        setFavoriteRestaurants(data.memory?.favorite_restaurants ?? []);
       }
     } catch {
       // ignore transient network errors
@@ -229,6 +233,14 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           </div>
           <button
             type="button"
+            onClick={() => setMobileCartOpen((v) => !v)}
+            className="inline-flex lg:hidden items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
+          >
+            <ShoppingBag className="h-3.5 w-3.5 text-orange-600" />
+            <span>{cart.item_count}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setProfileOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -269,7 +281,13 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                   . Orders are always previewed before placing.
                 </p>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
-                  {[...mealSuggestion.prompts, ...QUICK_PROMPTS].map((prompt) => (
+                  {[
+                    ...(favoriteRestaurants[0]
+                      ? [`Order my usual from ${favoriteRestaurants[0]}`]
+                      : []),
+                    ...mealSuggestion.prompts,
+                    ...QUICK_PROMPTS,
+                  ].map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
@@ -288,27 +306,6 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
             {messages.map((m) => {
               const isUser = m.role === "user";
               const invocations = m.toolInvocations ?? [];
-              const placedOrders = invocations
-                .filter(
-                  (
-                    inv
-                  ): inv is Extract<typeof inv, { state: "result" }> =>
-                    inv.toolName === "place_order" &&
-                    inv.state === "result" &&
-                    typeof inv.result === "object" &&
-                    inv.result !== null &&
-                    "order_id" in inv.result
-                )
-                .map(
-                  (inv) =>
-                    inv.result as {
-                      order_id: string;
-                      status: string;
-                      restaurant: { name: string };
-                      total_amount: number;
-                      eta_minutes: number;
-                    }
-                );
 
               return (
                 <div
@@ -316,7 +313,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                   className={`flex ${isUser ? "justify-end" : "justify-start"}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                    className={`max-w-[90%] rounded-2xl px-4 py-2.5 text-sm ${
                       isUser
                         ? "bg-orange-600 text-white"
                         : "border border-slate-200 bg-white text-slate-800 shadow-2xs"
@@ -371,18 +368,17 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                         </div>
                       ))}
 
-                    {!isUser &&
-                      placedOrders.map((ord) => (
-                        <LiveOrderCard
-                          key={ord.order_id}
-                          orderId={ord.order_id}
-                          initialStatus={ord.status}
-                          restaurantName={ord.restaurant.name}
-                          totalAmount={ord.total_amount}
-                          etaMinutes={ord.eta_minutes}
-                          onStatusChange={refreshSideState}
-                        />
-                      ))}
+                    {!isUser && invocations.length > 0 && (
+                      <InteractiveToolCards
+                        invocations={invocations}
+                        cart={cart}
+                        onCartUpdated={setCart}
+                        onOrderPlaced={refreshSideState}
+                        onAskGenie={(prompt) =>
+                          append({ role: "user", content: prompt })
+                        }
+                      />
+                    )}
                   </div>
                 </div>
               );
@@ -473,7 +469,22 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           </form>
         </main>
 
-        <div className="hidden lg:block lg:col-span-4 min-h-0">
+        <div
+          className={`${
+            mobileCartOpen ? "fixed inset-0 z-40 bg-white lg:static" : "hidden"
+          } lg:block lg:col-span-4 min-h-0`}
+        >
+          {mobileCartOpen && (
+            <div className="flex justify-end border-b border-slate-200 px-4 py-2 lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(false)}
+                className="text-xs font-semibold text-orange-600"
+              >
+                Close Cart
+              </button>
+            </div>
+          )}
           <CartSidebar
             cart={cart}
             orders={orders}

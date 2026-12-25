@@ -43,10 +43,13 @@ export interface SearchRestaurantsInput {
   city?: string;
   cuisine?: string;
   veg_only?: boolean;
+  jain_only?: boolean;
   max_price?: number;
+  price_band?: number;
   min_rating?: number;
   max_eta_minutes?: number;
   spice_level?: number;
+  max_spice?: number;
   open_only?: boolean;
   limit?: number;
 }
@@ -73,6 +76,11 @@ export async function searchRestaurants(
   if (typeof input.min_rating === "number") {
     filteredRestaurants = filteredRestaurants.filter(
       (r) => r.rating >= input.min_rating!
+    );
+  }
+  if (typeof input.price_band === "number") {
+    filteredRestaurants = filteredRestaurants.filter(
+      (r) => r.priceBand <= input.price_band!
     );
   }
   if (input.open_only) {
@@ -122,6 +130,7 @@ export async function searchRestaurants(
     for (const d of restDishes) {
       if (!isDietCompatible(user.diet, d)) continue;
       if (input.veg_only && d.vegType !== "veg") continue;
+      if (input.jain_only && !d.jainFriendly) continue;
       if (findAllergenConflicts(user.allergens, d.allergens).length > 0) {
         continue;
       }
@@ -131,6 +140,12 @@ export async function searchRestaurants(
       if (
         typeof input.spice_level === "number" &&
         d.spiceLevel < input.spice_level
+      ) {
+        continue;
+      }
+      if (
+        typeof input.max_spice === "number" &&
+        d.spiceLevel > input.max_spice
       ) {
         continue;
       }

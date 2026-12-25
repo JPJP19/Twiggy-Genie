@@ -3,6 +3,7 @@ import { z } from "zod";
 import { resolveUserFromRequest } from "@/lib/auth";
 import {
   CommerceError,
+  getUserPreferenceMemory,
   listUserOrders,
   placeOrder,
 } from "@/lib/commerce";
@@ -17,8 +18,11 @@ export async function GET(req: Request) {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const orders = await listUserOrders(user);
-  return NextResponse.json({ orders });
+  const [orders, memory] = await Promise.all([
+    listUserOrders(user),
+    getUserPreferenceMemory(user.id),
+  ]);
+  return NextResponse.json({ orders, memory });
 }
 
 export async function POST(req: Request) {

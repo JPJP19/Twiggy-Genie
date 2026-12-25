@@ -20,10 +20,13 @@ export async function GET(req: Request) {
       city: url.searchParams.get("city") || undefined,
       cuisine: url.searchParams.get("cuisine") || undefined,
       veg_only: url.searchParams.get("veg_only") === "true",
+      jain_only: url.searchParams.get("jain_only") === "true",
       max_price: num("max_price"),
+      price_band: num("price_band"),
       min_rating: num("min_rating"),
       max_eta_minutes: num("max_eta_minutes"),
       spice_level: num("spice_level"),
+      max_spice: num("max_spice"),
       open_only: url.searchParams.get("open_only") === "true",
       limit: num("limit"),
     });
