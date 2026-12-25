@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useChat } from "ai/react";
+import ReactMarkdown from "react-markdown";
 import {
   Send,
   UtensilsCrossed,
@@ -14,8 +15,14 @@ import {
   MicOff,
   Volume2,
   VolumeX,
+  Globe,
 } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
+import {
+  getRegionalLanguageForCity,
+  getSpeechLocaleForPreference,
+  type LanguagePreference,
+} from "@/lib/languages";
 import { getTimeOfDaySuggestion } from "@/lib/suggestions";
 import { AuthPanel } from "./AuthPanel";
 import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
@@ -36,7 +43,7 @@ const EMPTY_CART: CartData = {
 
 const QUICK_PROMPTS = [
   "Order something spicy under ₹300 that arrives in 30 minutes",
-  "Kuch teekha aur veg 300 ke andar mangwana hai",
+  "Show me top rated restaurants near me",
   "Make it two",
   "Track my latest order",
 ];
@@ -57,11 +64,13 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const [cart, setCart] = useState<CartData>(EMPTY_CART);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [language, setLanguage] = useState<LanguagePreference>("english");
   const [listening, setListening] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const mealSuggestion = getTimeOfDaySuggestion();
+  const regionalInfo = getRegionalLanguageForCity(user?.city);
 
   const refreshSideState = useCallback(async () => {
     if (!user) return;
@@ -96,6 +105,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     error,
   } = useChat({
     api: "/api/chat",
+    body: { language },
     onFinish: (message) => {
       refreshSideState();
       if (
@@ -108,7 +118,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         const utter = new SpeechSynthesisUtterance(
           message.content.replace(/[*_`#]/g, "")
         );
-        utter.lang = "en-IN";
+        utter.lang = getSpeechLocaleForPreference(language, user?.city);
         window.speechSynthesis.speak(utter);
       }
     },
@@ -132,7 +142,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     }
 
     const rec = new SpeechRec();
-    rec.lang = "en-IN";
+    rec.lang = getSpeechLocaleForPreference(language, user?.city);
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     rec.onresult = (event) => {
@@ -200,6 +210,23 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
+            <Globe className="h-3.5 w-3.5 text-slate-500" />
+            <select
+              aria-label="Response language"
+              value={language}
+              onChange={(e) =>
+                setLanguage(e.target.value as LanguagePreference)
+              }
+              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+            >
+              <option value="english">English (Default)</option>
+              <option value="regional">
+                {regionalInfo.languageName} ({regionalInfo.nativeLabel})
+              </option>
+              <option value="hinglish">Hinglish</option>
+            </select>
+          </div>
           <button
             type="button"
             onClick={() => setProfileOpen(true)}
@@ -299,11 +326,50 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                       <ToolCallTrace invocations={invocations} />
                     )}
 
-                    {m.content && (
-                      <div className="whitespace-pre-wrap leading-relaxed">
-                        {m.content}
-                      </div>
-                    )}
+                    {m.content &&
+                      (isUser ? (
+                        <div className="whitespace-pre-wrap leading-relaxed">
+                          {m.content}
+                        </div>
+                      ) : (
+                        <div className="space-y-2 leading-relaxed">
+                          <ReactMarkdown
+                            components={{
+                              p: ({ children }) => (
+                                <p className="leading-relaxed">{children}</p>
+                              ),
+                              strong: ({ children }) => (
+                                <strong className="font-semibold text-slate-900">
+                                  {children}
+                                </strong>
+                              ),
+                              em: ({ children }) => (
+                                <em className="italic text-slate-800">
+                                  {children}
+                                </em>
+                              ),
+                              ul: ({ children }) => (
+                                <ul className="list-disc pl-5 space-y-1">
+                                  {children}
+                                </ul>
+                              ),
+                              ol: ({ children }) => (
+                                <ol className="list-decimal pl-5 space-y-1">
+                                  {children}
+                                </ol>
+                              ),
+                              li: ({ children }) => <li>{children}</li>,
+                              code: ({ children }) => (
+                                <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800">
+                                  {children}
+                                </code>
+                              ),
+                            }}
+                          >
+                            {m.content}
+                          </ReactMarkdown>
+                        </div>
+                      ))}
 
                     {!isUser &&
                       placedOrders.map((ord) => (
@@ -357,11 +423,19 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                 onClick={() => {
                   const next = !voiceReplyEnabled;
                   setVoiceReplyEnabled(next);
-                  if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                  if (
+                    !next &&
+                    typeof window !== "undefined" &&
+                    "speechSynthesis" in window
+                  ) {
                     window.speechSynthesis.cancel();
                   }
                 }}
-                title={voiceReplyEnabled ? "Mute spoken replies" : "Speak Genie replies"}
+                title={
+                  voiceReplyEnabled
+                    ? "Mute spoken replies"
+                    : "Speak Genie replies"
+                }
                 className={`rounded-xl border p-2.5 transition-colors ${
                   voiceReplyEnabled
                     ? "border-orange-500 bg-orange-50 text-orange-600"
@@ -377,7 +451,13 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
               <input
                 value={input}
                 onChange={handleInputChange}
-                placeholder="Ask Genie in English or Hinglish, or tap the mic..."
+                placeholder={
+                  language === "regional"
+                    ? `Ask Genie in ${regionalInfo.languageName} or English...`
+                    : language === "hinglish"
+                      ? "Ask Genie in Hinglish or English..."
+                      : "Ask Genie to find dishes, edit your cart, or track an order..."
+                }
                 disabled={isLoading}
                 className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-orange-500 focus:outline-none disabled:bg-slate-50"
               />

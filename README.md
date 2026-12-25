@@ -6,7 +6,7 @@ Twiggy Genie is a food-delivery backend, remote MCP server, and conversational o
 
 - **Commerce API (`/api/*`)**: User auth & profiles, restaurant/dish filtering with Haversine distance-based ETA, cart management, and a deterministic order lifecycle simulator (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`).
 - **Remote MCP Server (`/mcp`)**: Stateless Streamable HTTP MCP endpoint authenticated per user via `Authorization: Bearer <token>`, exposing 8 typed tools with Zod input/output schemas.
-- **Genie Web App (`/`)**: Streaming chat interface built with LangGraph (`@langchain/langgraph`) + Gemini (`@langchain/google-genai`), collapsible tool-call traces, live cart sidebar, SSE order tracking inside chat, Hinglish support, browser voice input/output, time-of-day meal suggestions, and shareable group orders (`/group/[id]`).
+- **Genie Web App (`/`)**: Streaming chat interface built with LangGraph (`@langchain/langgraph` `StateGraph` with pre-tool and post-tool hooks) + Gemini (`@langchain/google-genai`), Markdown message rendering, collapsible tool-call traces, live cart sidebar, SSE order tracking inside chat, English default with per-city regional languages (Kannada, Tamil, Telugu, Marathi, Hindi) + Hinglish, browser voice input/output, time-of-day meal suggestions, and shareable group orders (`/group/[id]`).
 
 ## MCP Tools
 

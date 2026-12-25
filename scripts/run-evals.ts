@@ -140,7 +140,7 @@ async function main() {
       try {
         out = await graph.invoke(
           { messages: [new HumanMessage(item.text)] },
-          { recursionLimit: 18 }
+          { recursionLimit: 40 }
         );
         break;
       } catch (err) {

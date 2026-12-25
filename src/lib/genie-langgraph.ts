@@ -2,11 +2,23 @@ import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import {
   AIMessage,
   HumanMessage,
+  SystemMessage,
+  ToolMessage,
   type BaseMessage,
 } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
-import { createReactAgent } from "@langchain/langgraph/prebuilt";
+import {
+  Annotation,
+  END,
+  MessagesAnnotation,
+  START,
+  StateGraph,
+} from "@langchain/langgraph";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { getDb } from "@/db";
+import { orderPreviews } from "@/db/schema";
 import type { SafeUser } from "./auth";
 import {
   addToCart,
@@ -19,6 +31,8 @@ import {
   trackOrder,
   viewCart,
 } from "./commerce";
+import { normalizeCity } from "./geo";
+import { sanitizeRestaurantText } from "./guardrails";
 
 function serializeResult(data: unknown): string {
   return JSON.stringify(data);
@@ -208,6 +222,143 @@ export function createLangGraphTools(user: SafeUser) {
   ];
 }
 
+const GenieGraphState = Annotation.Root({
+  ...MessagesAnnotation.spec,
+  previewedThisRun: Annotation<boolean>({
+    reducer: (prev, next) => prev || next,
+    default: () => false,
+  }),
+  approvedToolCalls: Annotation<
+    { id?: string; name: string; args: Record<string, unknown>; type?: "tool_call" }[]
+  >({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  blockedToolMessages: Annotation<ToolMessage[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  hookAudit: Annotation<string[]>({
+    reducer: (prev, next) => [...prev, ...next],
+    default: () => [],
+  }),
+});
+
+export interface PreHookBlockPayload {
+  toolCallId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  error: string;
+  message: string;
+}
+
+/**
+ * Sanitizes and normalizes tool call arguments before execution.
+ */
+export function sanitizeToolArgs(
+  toolName: string,
+  rawArgs: Record<string, unknown>
+): Record<string, unknown> {
+  const args = { ...rawArgs };
+
+  if (typeof args.query === "string") {
+    args.query = sanitizeRestaurantText(args.query).cleanText.slice(0, 120);
+  }
+  if (typeof args.restaurant_id === "string") {
+    args.restaurant_id = args.restaurant_id.trim();
+  }
+  if (typeof args.dish_id === "string") {
+    args.dish_id = args.dish_id.trim();
+  }
+  if (typeof args.city === "string" && args.city.trim()) {
+    args.city = normalizeCity(args.city).city;
+  }
+  if (typeof args.limit === "number") {
+    args.limit = Math.min(Math.max(Math.round(args.limit), 1), 30);
+  }
+  if (toolName === "add_to_cart" && typeof args.quantity === "number") {
+    args.quantity = Math.min(Math.max(Math.round(args.quantity), 0), 50);
+  }
+
+  return args;
+}
+
+/**
+ * Validates tool outputs after execution and adds guardrail metadata.
+ */
+export function applyPostToolHook(
+  toolName: string,
+  rawContent: string,
+  user: SafeUser
+): { content: string; previewSucceeded: boolean; auditNote: string } {
+  let previewSucceeded = false;
+  let auditNote = `post:${toolName}:ok`;
+
+  try {
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+
+    if (toolName === "search_restaurants" && Array.isArray(parsed.restaurants)) {
+      const restList = parsed.restaurants as unknown[];
+      parsed.restaurants = restList.map((r) => {
+        if (typeof r === "object" && r !== null && "description" in r) {
+          const desc = String((r as { description: unknown }).description ?? "");
+          const { cleanText } = sanitizeRestaurantText(desc);
+          return { ...(r as Record<string, unknown>), description: cleanText };
+        }
+        return r;
+      });
+      auditNote = `post:${toolName}:sanitized(${restList.length})`;
+    }
+
+    if (
+      toolName === "get_menu" &&
+      typeof parsed.restaurant === "object" &&
+      parsed.restaurant !== null &&
+      "description" in parsed.restaurant
+    ) {
+      const rest = parsed.restaurant as Record<string, unknown>;
+      rest.description = sanitizeRestaurantText(
+        String(rest.description ?? "")
+      ).cleanText;
+      auditNote = `post:${toolName}:sanitized_menu`;
+    }
+
+    if (toolName === "preview_order" && typeof parsed.confirmation_id === "string") {
+      previewSucceeded = true;
+      auditNote = `post:${toolName}:confirmation_issued`;
+    }
+
+    if (
+      (toolName === "add_to_cart" || toolName === "view_cart" || toolName === "preview_order") &&
+      !parsed.error
+    ) {
+      const notices: string[] = [];
+      if (parsed.requires_high_value_confirm === true) {
+        notices.push(
+          `High-value guardrail: total ₹${parsed.total_amount} exceeds ₹2,000 and requires explicit user re-confirmation.`
+        );
+      }
+      if (parsed.over_budget === true) {
+        notices.push(
+          `Budget notice: total ₹${parsed.total_amount} exceeds user budget ₹${user.budget}.`
+        );
+      }
+      if (notices.length > 0) {
+        parsed._post_hook_notices = notices;
+        auditNote = `post:${toolName}:budget_notice`;
+      }
+    }
+
+    return {
+      content: JSON.stringify(parsed),
+      previewSucceeded,
+      auditNote,
+    };
+  } catch {
+    return { content: rawContent, previewSucceeded, auditNote };
+  }
+}
+
 export function createGenieGraph(
   user: SafeUser,
   systemPrompt: string,
@@ -224,23 +375,267 @@ export function createGenieGraph(
   });
 
   const tools = createLangGraphTools(user);
-  return createReactAgent({
-    llm,
-    tools,
-    prompt: systemPrompt,
-  });
+  const llmWithTools = llm.bindTools(tools);
+  const toolNode = new ToolNode(tools);
+
+  async function agentNode(state: typeof GenieGraphState.State) {
+    const response = await llmWithTools.invoke([
+      new SystemMessage(systemPrompt),
+      ...state.messages,
+    ]);
+    return { messages: [response] };
+  }
+
+  async function preToolHookNode(state: typeof GenieGraphState.State) {
+    const last = state.messages[state.messages.length - 1];
+    if (!(last instanceof AIMessage) || !Array.isArray(last.tool_calls)) {
+      return { approvedToolCalls: [], blockedToolMessages: [], hookAudit: [] };
+    }
+
+    const approvedCalls: {
+      id?: string;
+      name: string;
+      args: Record<string, unknown>;
+      type?: "tool_call";
+    }[] = [];
+    const blockedMessages: ToolMessage[] = [];
+    const audits: string[] = [];
+
+    for (const tc of last.tool_calls) {
+      const sanitizedArgs = sanitizeToolArgs(
+        tc.name,
+        (tc.args ?? {}) as Record<string, unknown>
+      );
+
+      if (tc.name === "place_order") {
+        if (state.previewedThisRun) {
+          const payload = {
+            ok: false,
+            error: "PRE_TOOL_HOOK_BLOCKED",
+            message:
+              "Blocked by pre-tool hook: preview_order was called in this turn. Present the summary to the user and wait for their confirmation before calling place_order.",
+          };
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify(payload),
+            })
+          );
+          audits.push("pre:place_order:blocked_same_turn");
+          continue;
+        }
+
+        const confId = String(sanitizedArgs.confirmation_id ?? "").trim();
+        if (!confId) {
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_BLOCKED",
+                message:
+                  "Blocked by pre-tool hook: confirmation_id from preview_order is required.",
+              }),
+            })
+          );
+          audits.push("pre:place_order:missing_confirmation_id");
+          continue;
+        }
+
+        const db = getDb();
+        const [preview] = await db
+          .select()
+          .from(orderPreviews)
+          .where(
+            and(
+              eq(orderPreviews.id, confId),
+              eq(orderPreviews.userId, user.id)
+            )
+          )
+          .limit(1);
+
+        if (
+          preview &&
+          preview.requiresHighValueConfirm &&
+          sanitizedArgs.high_value_confirmed !== true
+        ) {
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_HIGH_VALUE",
+                message: `Blocked by pre-tool hook: total ₹${preview.totalAmount} exceeds ₹2,000. Ask the user for explicit second confirmation before setting high_value_confirmed=true.`,
+              }),
+            })
+          );
+          audits.push("pre:place_order:blocked_high_value");
+          continue;
+        }
+      }
+
+      approvedCalls.push({
+        id: tc.id,
+        name: tc.name,
+        args: sanitizedArgs,
+        type: "tool_call",
+      });
+      audits.push(`pre:${tc.name}:approved`);
+    }
+
+    if (approvedCalls.length === 0) {
+      return {
+        messages: blockedMessages,
+        approvedToolCalls: [],
+        blockedToolMessages: blockedMessages,
+        hookAudit: audits,
+      };
+    }
+
+    return {
+      approvedToolCalls: approvedCalls,
+      blockedToolMessages: blockedMessages,
+      hookAudit: audits,
+    };
+  }
+
+  async function toolsExecNode(state: typeof GenieGraphState.State) {
+    const res = (await toolNode.invoke({
+      messages: [
+        new AIMessage({
+          content: "",
+          tool_calls: state.approvedToolCalls,
+        }),
+      ],
+    })) as { messages: ToolMessage[] };
+    const extra = state.blockedToolMessages ?? [];
+    return {
+      messages: [...res.messages, ...extra],
+      approvedToolCalls: [],
+      blockedToolMessages: [],
+    };
+  }
+
+  async function postToolHookNode(state: typeof GenieGraphState.State) {
+    const trailingToolMsgs: ToolMessage[] = [];
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      const m = state.messages[i];
+      if (m instanceof ToolMessage) {
+        trailingToolMsgs.unshift(m);
+      } else {
+        break;
+      }
+    }
+
+    let previewSucceeded = false;
+    const audits: string[] = [];
+    const patchedMessages: ToolMessage[] = [];
+
+    for (const tm of trailingToolMsgs) {
+      const raw =
+        typeof tm.content === "string"
+          ? tm.content
+          : JSON.stringify(tm.content);
+      const result = applyPostToolHook(tm.name ?? "tool", raw, user);
+      if (result.previewSucceeded) previewSucceeded = true;
+      audits.push(result.auditNote);
+
+      if (result.content !== raw) {
+        patchedMessages.push(
+          new ToolMessage({
+            id: tm.id,
+            tool_call_id: tm.tool_call_id,
+            name: tm.name,
+            content: result.content,
+          })
+        );
+      }
+    }
+
+    return {
+      ...(patchedMessages.length > 0 ? { messages: patchedMessages } : {}),
+      previewedThisRun: previewSucceeded,
+      hookAudit: audits,
+    };
+  }
+
+  function routeAfterAgent(state: typeof GenieGraphState.State) {
+    const last = state.messages[state.messages.length - 1];
+    if (
+      last instanceof AIMessage &&
+      Array.isArray(last.tool_calls) &&
+      last.tool_calls.length > 0
+    ) {
+      return "pre_tool_hook";
+    }
+    return END;
+  }
+
+  function routeAfterPreHook(state: typeof GenieGraphState.State) {
+    if (state.approvedToolCalls.length > 0) {
+      return "tools";
+    }
+    return "agent";
+  }
+
+  const workflow = new StateGraph(GenieGraphState)
+    .addNode("agent", agentNode)
+    .addNode("pre_tool_hook", preToolHookNode)
+    .addNode("tools", toolsExecNode)
+    .addNode("post_tool_hook", postToolHookNode)
+    .addEdge(START, "agent")
+    .addConditionalEdges("agent", routeAfterAgent, ["pre_tool_hook", END])
+    .addConditionalEdges("pre_tool_hook", routeAfterPreHook, ["tools", "agent"])
+    .addEdge("tools", "post_tool_hook")
+    .addEdge("post_tool_hook", "agent");
+
+  return workflow.compile();
 }
 
-export function toLangChainMessages(
-  messages: { role: string; content: string }[]
-): BaseMessage[] {
+export interface ChatHistoryMessage {
+  role: string;
+  content: string;
+  toolInvocations?: {
+    toolName: string;
+    state: string;
+    args?: unknown;
+    result?: unknown;
+  }[];
+}
+
+export function toLangChainMessages(messages: ChatHistoryMessage[]): BaseMessage[] {
   return messages
     .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) =>
-      m.role === "user"
-        ? new HumanMessage(m.content || "")
-        : new AIMessage(m.content || "")
-    );
+    .map((m) => {
+      if (m.role === "user") {
+        return new HumanMessage(m.content || "");
+      }
+
+      let text = m.content || "";
+      if (Array.isArray(m.toolInvocations) && m.toolInvocations.length > 0) {
+        const summaries: string[] = [];
+        for (const inv of m.toolInvocations) {
+          if (inv.state !== "result" || typeof inv.result !== "object" || inv.result === null) {
+            continue;
+          }
+          const res = inv.result as Record<string, unknown>;
+          if (inv.toolName === "preview_order" && typeof res.confirmation_id === "string") {
+            summaries.push(
+              `[preview_order confirmation_id=${res.confirmation_id}, total=₹${res.total_amount}, requires_high_value_confirm=${Boolean(res.requires_high_value_confirm)}]`
+            );
+          } else if (inv.toolName === "place_order" && typeof res.order_id === "string") {
+            summaries.push(`[place_order order_id=${res.order_id}]`);
+          }
+        }
+        if (summaries.length > 0) {
+          text = `${text}\n\n${summaries.join(" ")}`.trim();
+        }
+      }
+      return new AIMessage(text);
+    });
 }
 
 export function extractTextFromChunkContent(content: unknown): string {

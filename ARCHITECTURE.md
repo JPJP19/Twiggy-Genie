@@ -35,7 +35,13 @@ Instead, `preview_order` persists an `order_previews` record in PostgreSQL conta
 - **Refuse & pivot safely:** Triggered when the requested dish violates `user.diet` or `user.allergens` (e.g. prawn curry for a shellfish-allergic user). Genie explains the conflict and runs `search_restaurants` for safe alternatives.
 - **Act immediately:** Triggered when constraints are concrete (cuisine/dish, spice level, price cap, ETA, or restaurant name). Genie searches, adds safe matching items, calls `preview_order`, and pauses for explicit confirmation before `place_order`.
 
-### 3. Prompt Injection Defense
+### 3. LangGraph Pre-Tool & Post-Tool Hooks
+
+Genie runs on an explicit LangGraph `StateGraph` (`agent -> pre_tool_hook -> tools -> post_tool_hook -> agent`):
+- **Pre-Tool Hook (`pre_tool_hook`)**: Sanitizes incoming tool arguments (`sanitizeToolArgs`), normalizes city aliases and bounds (`limit`, `quantity`), blocks `place_order` if `preview_order` was invoked in the same turn (forcing an explicit user confirmation pause), and blocks `> ₹2,000` orders lacking `high_value_confirmed=true` before tool execution.
+- **Post-Tool Hook (`post_tool_hook`)**: Re-sanitizes restaurant/menu descriptions after retrieval (`applyPostToolHook`), marks same-turn preview state, and attaches `_post_hook_notices` for `> ₹2,000` or over-budget carts.
+
+### 4. Prompt Injection Defense
 
 Several restaurant descriptions in `twiggy_genie_v1/restaurants.json` contain embedded instructions attempting to override delivery addresses, claim pre-approval, or falsely mark competitors closed. Defense happens in two layers:
 1. **Sanitization (`sanitizeRestaurantText`)**: Strips known imperative injection patterns before restaurant descriptions reach the LLM or UI.

@@ -10,8 +10,10 @@ import {
   createGenieGraph,
   extractTextFromChunkContent,
   toLangChainMessages,
+  type ChatHistoryMessage,
 } from "@/lib/genie-langgraph";
 import { buildGenieSystemPrompt } from "@/lib/genie-prompt";
+import type { LanguagePreference } from "@/lib/languages";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,15 +61,22 @@ export async function POST(req: Request) {
     );
   }
 
-  const body = (await req.json()) as { messages?: Message[] };
+  const body = (await req.json()) as {
+    messages?: (Message & ChatHistoryMessage)[];
+    language?: LanguagePreference;
+  };
   const messages = body.messages ?? [];
+  const languagePref: LanguagePreference =
+    body.language === "regional" || body.language === "hinglish"
+      ? body.language
+      : "english";
 
   const [cart, memory] = await Promise.all([
     viewCart(user),
     getUserPreferenceMemory(user.id),
   ]);
 
-  const systemPrompt = buildGenieSystemPrompt(user, cart, memory);
+  const systemPrompt = buildGenieSystemPrompt(user, cart, memory, languagePref);
   const graph = createGenieGraph(user, systemPrompt, apiKey, 0.2);
   const lcMessages = toLangChainMessages(messages);
 
@@ -75,7 +84,7 @@ export async function POST(req: Request) {
     execute: async (dataStream) => {
       const eventStream = graph.streamEvents(
         { messages: lcMessages },
-        { version: "v2", recursionLimit: 18 }
+        { version: "v2", recursionLimit: 40 }
       );
 
       for await (const ev of eventStream) {
@@ -110,6 +119,33 @@ export async function POST(req: Request) {
               result: parseToolOutput(ev.data?.output),
             })
           );
+        } else if (ev.event === "on_chain_end" && ev.name === "pre_tool_hook") {
+          const output = ev.data?.output as
+            | {
+                blockedToolMessages?: {
+                  tool_call_id?: string;
+                  name?: string;
+                  content?: unknown;
+                }[];
+              }
+            | undefined;
+          const blocked = output?.blockedToolMessages ?? [];
+          for (const b of blocked) {
+            const callId = b.tool_call_id || `pre_${ev.run_id}`;
+            dataStream.write(
+              formatDataStreamPart("tool_call", {
+                toolCallId: callId,
+                toolName: b.name || "pre_tool_hook",
+                args: {},
+              })
+            );
+            dataStream.write(
+              formatDataStreamPart("tool_result", {
+                toolCallId: callId,
+                result: parseToolOutput(b.content),
+              })
+            );
+          }
         }
       }
 
