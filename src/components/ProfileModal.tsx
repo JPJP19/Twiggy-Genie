@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { X, KeyRound, Copy, Check } from "lucide-react";
+import { X } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 
 const CITIES = [
@@ -39,8 +39,6 @@ export function ProfileModal({
   const [allergens, setAllergens] = useState<string[]>(user.allergens);
   const [budget, setBudget] = useState(user.budget);
   const [saving, setSaving] = useState(false);
-  const [mcpToken, setMcpToken] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const toggleAllergen = (item: string) => {
@@ -78,31 +76,12 @@ export function ProfileModal({
     }
   }
 
-  async function generateMcpToken() {
-    const res = await fetch("/api/profile", { method: "POST" });
-    const data = await res.json();
-    if (res.ok) {
-      setMcpToken(data.token);
-      setCopied(false);
-    }
-  }
-
-  function copyToken() {
-    if (!mcpToken) return;
-    navigator.clipboard.writeText(mcpToken);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
-
-  const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://your-app.vercel.app";
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
       <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h2 className="text-base font-bold text-slate-900">
-            Profile & MCP Access
+            Profile Settings
           </h2>
           <button
             type="button"
@@ -129,7 +108,7 @@ export function ProfileModal({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700">
-                Budget (₹)
+                Default Budget (₹)
               </label>
               <input
                 type="number"
@@ -236,73 +215,6 @@ export function ProfileModal({
             </button>
           </div>
         </form>
-
-        <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-              <KeyRound className="h-4 w-4 text-orange-600" />
-              <span>External MCP Bearer Token</span>
-            </div>
-            <button
-              type="button"
-              onClick={generateMcpToken}
-              className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
-            >
-              Generate Token
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-500">
-            Connect Claude Desktop, Cursor, or MCP Inspector to{" "}
-            <code className="font-mono text-slate-700">{origin}/mcp</code> using{" "}
-            <code className="font-mono text-slate-700">
-              Authorization: Bearer &lt;token&gt;
-            </code>
-            .
-          </p>
-
-          {mcpToken && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <code className="truncate font-mono text-xs text-slate-800">
-                  {mcpToken}
-                </code>
-                <button
-                  type="button"
-                  onClick={copyToken}
-                  className="flex shrink-0 items-center gap-1 rounded bg-white px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-200"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-600" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      Copy
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="overflow-x-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
-                {JSON.stringify(
-                  {
-                    mcpServers: {
-                      twiggy: {
-                        url: `${origin}/mcp`,
-                        headers: {
-                          Authorization: `Bearer ${mcpToken}`,
-                        },
-                      },
-                    },
-                  },
-                  null,
-                  2
-                )}
-              </pre>
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

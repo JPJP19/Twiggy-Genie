@@ -64,8 +64,6 @@ Use that token with `/mcp`:
 }
 ```
 
-Signed-in web users can also generate a personal token from the **Profile & MCP Access** modal in the top bar.
-
 ## Local Setup
 
 1. Install dependencies:
