@@ -3,19 +3,19 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { users } from "@/db/schema";
+import { authOtpChallenges, users } from "@/db/schema";
+import { hashPassword, validatePasswordStrength } from "@/lib/auth";
 import {
-  hashPassword,
-  setSessionCookie,
-  toSafeUser,
-  validatePasswordStrength,
-} from "@/lib/auth";
+  normalizeAndValidateEmail,
+  OTP_TTL_MS,
+  sendNeonEmailOtp,
+} from "@/lib/email-otp";
 import { geocodeAddress, normalizeCity } from "@/lib/geo";
 import { normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const signupSchema = z.object({
-  email: z.string().email(),
+  email: z.string().min(3).max(254),
   password: z.string().min(8),
   name: z.string().min(1).max(80),
   city: z.string().optional(),
@@ -45,13 +45,20 @@ export async function POST(req: Request) {
       );
     }
 
+    const email = normalizeAndValidateEmail(parsed.data.email);
+    if (!email) {
+      return NextResponse.json(
+        { error: "Please enter a valid email address." },
+        { status: 400 }
+      );
+    }
+
     const strengthError = validatePasswordStrength(parsed.data.password);
     if (strengthError) {
       return NextResponse.json({ error: strengthError }, { status: 400 });
     }
 
     const db = getDb();
-    const email = parsed.data.email.trim().toLowerCase();
     const [existing] = await db
       .select({ id: users.id })
       .from(users)
@@ -65,18 +72,32 @@ export async function POST(req: Request) {
       );
     }
 
+    const otpRl = await checkRateLimit(`otp_send:${email}`, 5, 10 * 60 * 1000);
+    if (!otpRl.allowed) {
+      return NextResponse.json(
+        { error: "Too many verification codes requested. Please wait a few minutes." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(otpRl.retryAfterSeconds) },
+        }
+      );
+    }
+
     const cityInfo = normalizeCity(parsed.data.city);
     const address = parsed.data.address?.trim() || cityInfo.defaultAddress;
     const coords = geocodeAddress(cityInfo.city, address);
-    const userId = `usr_${crypto.randomUUID()}`;
     const diet = normalizeDiet(parsed.data.diet);
     const allergens = normalizeAllergenList(parsed.data.allergens ?? []);
 
-    const [created] = await db
-      .insert(users)
-      .values({
-        id: userId,
-        email,
+    const challengeId = `otp_${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + OTP_TTL_MS);
+
+    await db.insert(authOtpChallenges).values({
+      id: challengeId,
+      purpose: "signup",
+      email,
+      userId: null,
+      pendingSignup: {
         passwordHash: hashPassword(parsed.data.password),
         name: parsed.data.name.trim(),
         city: cityInfo.city,
@@ -86,13 +107,29 @@ export async function POST(req: Request) {
         diet,
         allergens,
         budget: parsed.data.budget ?? 500,
-        isEval: false,
-      })
-      .returning();
+      },
+      attempts: 0,
+      expiresAt,
+    });
 
-    await setSessionCookie(userId);
+    const sent = await sendNeonEmailOtp(email, req);
+    if (!sent.ok) {
+      await db
+        .delete(authOtpChallenges)
+        .where(eq(authOtpChallenges.id, challengeId));
+      return NextResponse.json(
+        { error: sent.error || "Could not send verification code to this email." },
+        { status: 502 }
+      );
+    }
 
-    return NextResponse.json({ user: toSafeUser(created) }, { status: 201 });
+    return NextResponse.json({
+      otp_required: true,
+      challenge_id: challengeId,
+      email,
+      expires_in_seconds: Math.round(OTP_TTL_MS / 1000),
+      message: `We sent a 6-digit verification code to ${email}.`,
+    });
   } catch (error) {
     console.error("Signup error:", error);
     return NextResponse.json(

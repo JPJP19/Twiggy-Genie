@@ -1,7 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { MapPin, ShieldCheck, Sparkles, Utensils } from "lucide-react";
+import {
+  ArrowLeft,
+  MailCheck,
+  MapPin,
+  ShieldCheck,
+  Sparkles,
+  Utensils,
+} from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 import { TwiggyLogo } from "./TwiggyLogo";
 
@@ -61,6 +68,13 @@ export function AuthPanel({
   const [diet, setDiet] = useState("veg");
   const [allergens, setAllergens] = useState<string[]>([]);
   const [budget, setBudget] = useState(500);
+  const [otpChallenge, setOtpChallenge] = useState<{
+    challengeId: string;
+    email: string;
+    message: string;
+  } | null>(null);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -101,9 +115,72 @@ export function AuthPanel({
         setError(data.error || "Authentication failed");
         return;
       }
+      if (data.otp_required && data.challenge_id) {
+        setOtpChallenge({
+          challengeId: data.challenge_id,
+          email: data.email || email,
+          message:
+            data.message || `We sent a 6-digit verification code to ${email}.`,
+        });
+        setOtpCode("");
+        setOtpNotice(null);
+        return;
+      }
       onAuthenticated(data.user);
     } catch {
       setError("Network error while signing in.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!otpChallenge) return;
+    setError(null);
+    setOtpNotice(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challenge_id: otpChallenge.challengeId,
+          otp: otpCode.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Invalid verification code.");
+        return;
+      }
+      onAuthenticated(data.user);
+    } catch {
+      setError("Network error while verifying code.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendOtp() {
+    if (!otpChallenge) return;
+    setError(null);
+    setOtpNotice(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/otp/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challenge_id: otpChallenge.challengeId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Could not resend code.");
+        return;
+      }
+      setOtpNotice(data.message || "A new verification code was sent.");
+    } catch {
+      setError("Network error while resending code.");
     } finally {
       setLoading(false);
     }
@@ -212,6 +289,9 @@ export function AuthPanel({
                 type="button"
                 onClick={() => {
                   setMode("login");
+                  setOtpChallenge(null);
+                  setOtpCode("");
+                  setOtpNotice(null);
                   setError(null);
                 }}
                 className={`rounded-xl py-2 transition-all ${
@@ -226,6 +306,9 @@ export function AuthPanel({
                 type="button"
                 onClick={() => {
                   setMode("signup");
+                  setOtpChallenge(null);
+                  setOtpCode("");
+                  setOtpNotice(null);
                   setError(null);
                 }}
                 className={`rounded-xl py-2 transition-all ${
@@ -238,6 +321,88 @@ export function AuthPanel({
               </button>
             </div>
 
+            {otpChallenge ? (
+              <form onSubmit={handleVerifyOtp} className="mt-4 space-y-3.5">
+                <div className="rounded-2xl border border-[#C8DDD4] bg-[#EAF3EF] p-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white text-[#1B4D3E] shadow-2xs">
+                      <MailCheck className="h-4 w-4" />
+                    </span>
+                    <div className="text-xs text-[#1B4D3E]">
+                      <div className="font-bold">Verify your email</div>
+                      <p className="mt-0.5 leading-relaxed text-[#355E51]">
+                        {otpChallenge.message} Check your inbox or spam folder.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#44403C]">
+                    6-Digit Verification Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    required
+                    maxLength={6}
+                    pattern="\d{6}"
+                    value={otpCode}
+                    onChange={(e) =>
+                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    placeholder="••••••"
+                    className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2.5 text-center font-mono text-lg font-bold tracking-[0.4em] text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                  />
+                </div>
+
+                {otpNotice && (
+                  <p className="rounded-xl border border-[#C8DDD4] bg-[#EAF3EF] px-3 py-2 text-xs font-medium text-[#1B4D3E]">
+                    {otpNotice}
+                  </p>
+                )}
+
+                {error && (
+                  <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                    {error}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading || otpCode.length !== 6}
+                  className="w-full rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] py-2.5 text-sm font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-60 transition-all"
+                >
+                  {loading ? "Verifying..." : "Verify Code & Continue"}
+                </button>
+
+                <div className="flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setOtpChallenge(null);
+                      setOtpCode("");
+                      setOtpNotice(null);
+                      setError(null);
+                    }}
+                    className="inline-flex items-center gap-1 font-semibold text-[#57534E] hover:text-[#1C1917]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Change email
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleResendOtp}
+                    className="font-semibold text-[#C9460E] hover:underline disabled:opacity-50"
+                  >
+                    Resend code
+                  </button>
+                </div>
+              </form>
+            ) : (
             <form onSubmit={handleSubmit} className="mt-4 space-y-3">
               {mode === "signup" && (
                 <div>
@@ -390,12 +555,13 @@ export function AuthPanel({
                 className="w-full rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] py-2.5 text-sm font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-60 transition-all"
               >
                 {loading
-                  ? "Please wait..."
+                  ? "Sending verification code..."
                   : mode === "login"
-                    ? "Sign in"
-                    : "Create account"}
+                    ? "Send OTP & Sign in"
+                    : "Verify Email & Create Account"}
               </button>
             </form>
+            )}
 
             <div className="mt-4 border-t border-[#EADFD0] pt-4">
               <button

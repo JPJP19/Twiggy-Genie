@@ -25,6 +25,7 @@ import {
   verifyPassword,
   verifySessionToken,
 } from "@/lib/auth";
+import { normalizeAndValidateEmail } from "@/lib/email-otp";
 import {
   classifyWeatherCode,
   getTimeOfDaySuggestion,
@@ -212,6 +213,16 @@ describe("auth primitives & password policy", () => {
     const token = signSessionToken("usr_123");
     expect(verifySessionToken(token)).toBe("usr_123");
     expect(verifySessionToken(token + "tamper")).toBeNull();
+  });
+
+  it("validates and normalizes login emails strictly before sending OTPs", () => {
+    expect(normalizeAndValidateEmail("  Priya.Nair@Gmail.COM ")).toBe(
+      "priya.nair@gmail.com"
+    );
+    expect(normalizeAndValidateEmail("not-an-email")).toBeNull();
+    expect(normalizeAndValidateEmail("user@localhost")).toBeNull();
+    expect(normalizeAndValidateEmail("user@domain.c")).toBeNull();
+    expect(normalizeAndValidateEmail("bad email@gmail.com")).toBeNull();
   });
 });
 

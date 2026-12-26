@@ -44,6 +44,7 @@ export const users = pgTable("users", {
   diet: text("diet").$type<DietType>().notNull().default("veg"),
   allergens: jsonb("allergens").$type<string[]>().notNull().default([]),
   budget: integer("budget").notNull().default(500),
+  emailVerified: boolean("email_verified").notNull().default(false),
   isEval: boolean("is_eval").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -306,6 +307,34 @@ export const rateLimits = pgTable("rate_limits", {
   count: integer("count").notNull().default(1),
   windowExpiresAt: timestamp("window_expires_at").notNull(),
 });
+
+export interface PendingSignupPayload {
+  passwordHash: string;
+  name: string;
+  city: string;
+  address: string;
+  lat: number;
+  lng: number;
+  diet: DietType;
+  allergens: string[];
+  budget: number;
+}
+
+export const authOtpChallenges = pgTable(
+  "auth_otp_challenges",
+  {
+    id: text("id").primaryKey(),
+    purpose: text("purpose").$type<"login" | "signup">().notNull(),
+    email: text("email").notNull(),
+    userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+    pendingSignup: jsonb("pending_signup").$type<PendingSignupPayload | null>(),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at").notNull(),
+    usedAt: timestamp("used_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("auth_otp_email_idx").on(table.email)]
+);
 
 export const splitLinks = pgTable(
   "split_links",

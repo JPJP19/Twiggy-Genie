@@ -1,13 +1,19 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { users } from "@/db/schema";
+import { authOtpChallenges, users } from "@/db/schema";
 import { setSessionCookie, toSafeUser, verifyPassword } from "@/lib/auth";
+import {
+  normalizeAndValidateEmail,
+  OTP_TTL_MS,
+  sendNeonEmailOtp,
+} from "@/lib/email-otp";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().min(3).max(254),
   password: z.string().min(1),
 });
 
@@ -31,8 +37,15 @@ export async function POST(req: Request) {
       );
     }
 
+    const email = normalizeAndValidateEmail(parsed.data.email);
+    if (!email) {
+      return NextResponse.json(
+        { error: "Please enter a valid email address." },
+        { status: 400 }
+      );
+    }
+
     const db = getDb();
-    const email = parsed.data.email.trim().toLowerCase();
     const [user] = await db
       .select()
       .from(users)
@@ -50,8 +63,54 @@ export async function POST(req: Request) {
       );
     }
 
-    await setSessionCookie(user.id);
-    return NextResponse.json({ user: toSafeUser(user) });
+    // Built-in showcase demo account uses a synthetic address without a real inbox.
+    if (email === "demo@twiggy.in") {
+      await setSessionCookie(user.id);
+      return NextResponse.json({ user: toSafeUser(user) });
+    }
+
+    const otpRl = await checkRateLimit(`otp_send:${email}`, 5, 10 * 60 * 1000);
+    if (!otpRl.allowed) {
+      return NextResponse.json(
+        { error: "Too many verification codes requested. Please wait a few minutes." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(otpRl.retryAfterSeconds) },
+        }
+      );
+    }
+
+    const challengeId = `otp_${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + OTP_TTL_MS);
+
+    await db.insert(authOtpChallenges).values({
+      id: challengeId,
+      purpose: "login",
+      email,
+      userId: user.id,
+      pendingSignup: null,
+      attempts: 0,
+      expiresAt,
+    });
+
+    const sent = await sendNeonEmailOtp(email, req);
+    if (!sent.ok) {
+      await db
+        .delete(authOtpChallenges)
+        .where(eq(authOtpChallenges.id, challengeId));
+      return NextResponse.json(
+        { error: sent.error || "Failed to send email verification code." },
+        { status: 502 }
+      );
+    }
+
+    return NextResponse.json({
+      otp_required: true,
+      challenge_id: challengeId,
+      email,
+      expires_in_seconds: Math.round(OTP_TTL_MS / 1000),
+      message: `We sent a 6-digit verification code to ${email}.`,
+    });
   } catch (error) {
     console.error("Login error:", error);
     return NextResponse.json(
