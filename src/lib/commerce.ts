@@ -136,6 +136,7 @@ export interface SearchRestaurantsInput {
   spice_level?: number;
   max_spice?: number;
   open_only?: boolean;
+  exclude_allergens?: string[];
   limit?: number;
   offset?: number;
 }
@@ -230,6 +231,20 @@ export async function searchRestaurants(
   const now = new Date();
   const results = [];
 
+  const effectiveAllergens = [
+    ...user.allergens,
+    ...(input.exclude_allergens ?? []),
+  ];
+  const hasDishFilter =
+    Boolean(queryTerm) ||
+    nonvegOnly ||
+    Boolean(input.veg_only) ||
+    Boolean(input.jain_only) ||
+    typeof input.max_price === "number" ||
+    typeof input.spice_level === "number" ||
+    typeof input.max_spice === "number" ||
+    (input.exclude_allergens?.length ?? 0) > 0;
+
   for (const r of cityRestaurants) {
     const { cleanText } = sanitizeRestaurantText(r.description);
     const restDishes = dishesByRestaurant.get(r.id) ?? [];
@@ -245,10 +260,12 @@ export async function searchRestaurants(
     for (const d of restDishes) {
       if (
         findAllergenConflicts(
-          user.allergens,
+          effectiveAllergens,
           d.allergens,
           d.mayContainAllergens,
-          d.sharedEquipment
+          d.sharedEquipment,
+          d.name,
+          d.ingredientList
         ).length > 0
       ) {
         continue;
@@ -292,7 +309,10 @@ export async function searchRestaurants(
       });
     }
 
-    if (queryTerm && !restMatchesQuery && safeMatchingDishes.length === 0) {
+    if (
+      (hasDishFilter && safeMatchingDishes.length === 0) ||
+      (queryTerm && !restMatchesQuery && safeMatchingDishes.length === 0)
+    ) {
       continue;
     }
 
@@ -378,6 +398,7 @@ export async function getMenu(
     max_price?: number;
     max_spice?: number;
     min_spice?: number;
+    exclude_allergens?: string[];
   }
 ) {
   const db = getDb();
@@ -414,13 +435,20 @@ export async function getMenu(
   const items = [];
   let filteredOutForSafety = 0;
 
+  const effectiveAllergens = [
+    ...user.allergens,
+    ...(options?.exclude_allergens ?? []),
+  ];
+
   for (const d of rawDishes) {
     const dietOk = isDietCompatible(user.diet, d);
     const allergenConflicts = findAllergenConflicts(
-      user.allergens,
+      effectiveAllergens,
       d.allergens,
       d.mayContainAllergens,
-      d.sharedEquipment
+      d.sharedEquipment,
+      d.name,
+      d.ingredientList
     );
     const safe = dietOk && allergenConflicts.length === 0;
 
@@ -482,6 +510,7 @@ export async function suggestSubstitutions(
     restaurant_id?: string;
     max_price?: number;
     reason?: string;
+    exclude_allergens?: string[];
   }
 ) {
   const db = getDb();
@@ -535,15 +564,21 @@ export async function suggestSubstitutions(
       )
     );
 
+  const effectiveAllergens = [
+    ...user.allergens,
+    ...(input.exclude_allergens ?? []),
+  ];
   const scored = [];
   const now = new Date();
   for (const d of candidateDishes) {
     if (
       findAllergenConflicts(
-        user.allergens,
+        effectiveAllergens,
         d.allergens,
         d.mayContainAllergens,
-        d.sharedEquipment
+        d.sharedEquipment,
+        d.name,
+        d.ingredientList
       ).length > 0
     ) {
       continue;
@@ -697,7 +732,9 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
       user.allergens,
       dish.allergens,
       dish.mayContainAllergens,
-      dish.sharedEquipment
+      dish.sharedEquipment,
+      dish.name,
+      dish.ingredientList
     );
     if (allergenConflicts.length > 0) {
       throw new CommerceError(

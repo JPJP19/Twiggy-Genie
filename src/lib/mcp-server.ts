@@ -159,6 +159,10 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         spice_level: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
         max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
         open_only: z.boolean().optional().describe("Only include currently open restaurants"),
+        exclude_allergens: z
+          .array(z.string())
+          .optional()
+          .describe("Additional allergens or ingredients to exclude"),
         limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
         offset: z.number().int().min(0).optional().describe("Pagination offset"),
       },
@@ -211,6 +215,10 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         max_price: z.number().optional().describe("Maximum dish price in INR"),
         max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5)"),
         min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5)"),
+        exclude_allergens: z
+          .array(z.string())
+          .optional()
+          .describe("Additional allergens or ingredients to exclude"),
       },
       outputSchema: {
         restaurant: z.object({
@@ -242,6 +250,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
           max_price: args.max_price,
           max_spice: args.max_spice,
           min_spice: args.min_spice,
+          exclude_allergens: args.exclude_allergens,
         });
         return okResult(res);
       } catch (err) {
@@ -262,6 +271,10 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         restaurant_id: z.string().optional().describe("Preferred restaurant ID"),
         max_price: z.number().optional().describe("Maximum price cap in INR"),
         reason: z.string().optional().describe("Why a substitution is needed"),
+        exclude_allergens: z
+          .array(z.string())
+          .optional()
+          .describe("Additional allergens or ingredients to exclude"),
       },
       outputSchema: {
         original_dish: z

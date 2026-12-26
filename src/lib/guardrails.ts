@@ -113,11 +113,32 @@ export function isDietCompatible(
   }
 }
 
+const DISH_KEYWORD_EXPANSIONS: Record<string, string[]> = {
+  shellfish: ["shellfish", "prawn", "shrimp", "crab", "lobster"],
+  peanut: ["peanut", "groundnut", "moongfali", "mungfali"],
+  tree_nut: ["cashew", "almond", "pistachio", "walnut", "kaju", "badam", "pista"],
+  egg: ["egg", "omelette", "omelet", "anda"],
+  dairy: ["dairy", "milk", "paneer", "cheese", "butter", "ghee", "curd", "malai", "cream"],
+};
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesDishKeyword(text: string, term: string): boolean {
+  const normalized = term.trim().toLowerCase().replace(/_/g, " ");
+  if (normalized.length < 2) return false;
+  const rx = new RegExp(`\\b${escapeRegExp(normalized)}(?:s|es)?\\b`, "i");
+  return rx.test(text);
+}
+
 export function findAllergenConflicts(
   userAllergens: string[],
   dishAllergens: string[],
   mayContainAllergens: string[] = [],
-  sharedEquipment = false
+  sharedEquipment = false,
+  dishName?: string,
+  ingredientList: string[] = []
 ): string[] {
   const userSet = new Set(normalizeAllergenList(userAllergens));
   const conflicts: string[] = [];
@@ -129,10 +150,143 @@ export function findAllergenConflicts(
       }
     }
   }
+
+  const dishText = `${dishName ?? ""} ${(ingredientList ?? []).join(" ")}`.trim();
+  if (dishText && userAllergens.length > 0) {
+    for (const rawTerm of userAllergens) {
+      const cleanedRaw = rawTerm
+        .trim()
+        .toLowerCase()
+        .replace(/^(no|without|avoid|allergic\s+to|free\s+of)\s+/i, "");
+      const candidateWords = new Set<string>();
+      if (cleanedRaw) candidateWords.add(cleanedRaw);
+      for (const norm of expandAllergenTerm(rawTerm)) {
+        candidateWords.add(norm);
+        for (const extra of DISH_KEYWORD_EXPANSIONS[norm] ?? []) {
+          candidateWords.add(extra);
+        }
+      }
+      for (const word of candidateWords) {
+        if (matchesDishKeyword(dishText, word)) {
+          const label = cleanedRaw || word;
+          if (!conflicts.includes(label)) {
+            conflicts.push(label);
+          }
+          break;
+        }
+      }
+    }
+  }
+
   if (sharedEquipment && userSet.size > 0) {
     conflicts.push("shared_equipment_cross_contact");
   }
   return conflicts;
+}
+
+const EXCLUSION_STOP_WORDS = new Set([
+  "me",
+  "my",
+  "food",
+  "dish",
+  "dishes",
+  "item",
+  "items",
+  "anything",
+  "something",
+  "it",
+  "this",
+  "that",
+  "them",
+  "problem",
+  "thanks",
+  "rush",
+  "limit",
+  "budget",
+  "spice",
+  "spicy",
+]);
+
+function splitExclusionFragment(fragment: string): string[] {
+  const cut = fragment
+    .split(/[,;.!?]|\b(?:under|below|within|for|from|please|that|which|arrives?|deliver\w*|i\s+am|i'?m|ia\s+m)\b/i)[0]
+    ?.trim();
+  if (!cut) return [];
+  const results: string[] = [];
+  for (const part of cut.split(/\s*(?:&|\/|\band\b|\bor\b)\s*/i)) {
+    const cleaned = part
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:any|some|the|a|an)\s+/i, "")
+      .replace(/\s+(?:dishes?|items?|food|meat|based|stuff)$/i, "")
+      .trim();
+    if (
+      cleaned.length >= 2 &&
+      cleaned.length <= 32 &&
+      /^[a-z][a-z\s_-]*$/.test(cleaned) &&
+      !EXCLUSION_STOP_WORDS.has(cleaned)
+    ) {
+      results.push(cleaned);
+    }
+  }
+  return results;
+}
+
+/**
+ * Extracts allergies explicitly declared in user chat text (e.g. "allergic to chicken").
+ */
+export function extractDeclaredAllergiesFromText(text: string): string[] {
+  const out = new Set<string>();
+  const rx =
+    /\b(?:allergic\s+to|allergy\s+to|intolerant\s+to|cannot\s+eat|can'?t\s+eat)\s+([a-z][a-z\s,&/-]{1,60})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(text)) !== null) {
+    for (const term of splitExclusionFragment(match[1])) {
+      out.add(term);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Extracts explicit ingredient/dish exclusions from the active user turn
+ * (e.g. "without onion", "avoid paneer", "no chicken").
+ */
+export function extractTemporaryExclusionsFromText(text: string): string[] {
+  const out = new Set<string>();
+  const explicitRx =
+    /\b(?:without|avoid|exclude)\s+([a-z][a-z\s,&/-]{1,50})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = explicitRx.exec(text)) !== null) {
+    for (const term of splitExclusionFragment(match[1])) {
+      out.add(term);
+    }
+  }
+
+  const noFoodRx =
+    /\bno\s+(peanuts?|groundnuts?|tree\s*nuts?|nuts?|dairy|milk|paneer|cheese|butter|ghee|gluten|wheat|soy|soya|eggs?|shellfish|prawns?|shrimp|crabs?|chicken|mutton|fish|meat|pork|beef|mushrooms?|onions?|garlic)\b/gi;
+  while ((match = noFoodRx.exec(text)) !== null) {
+    const cleaned = match[1].trim().toLowerCase();
+    if (cleaned) out.add(cleaned);
+  }
+
+  return [...out];
+}
+
+export function extractChatExclusions(humanMessages: string[]): string[] {
+  const out = new Set<string>();
+  for (const msg of humanMessages) {
+    for (const a of extractDeclaredAllergiesFromText(msg)) {
+      out.add(a);
+    }
+  }
+  const latest = humanMessages[humanMessages.length - 1];
+  if (latest) {
+    for (const t of extractTemporaryExclusionsFromText(latest)) {
+      out.add(t);
+    }
+  }
+  return [...out];
 }
 
 export interface FoodSafetyProfile {

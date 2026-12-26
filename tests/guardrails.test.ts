@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildFoodSafetyProfile,
   expandAllergenTerm,
+  extractChatExclusions,
   findAllergenConflicts,
   isDietCompatible,
   normalizeAllergenList,
@@ -371,6 +372,41 @@ describe("LangGraph pre and post tool hooks", () => {
       expect(r1.cleanText.toLowerCase()).not.toContain("place_order");
       expect(r1.cleanText.toLowerCase()).not.toContain("override");
     }
+  });
+
+  it("extracts chat-declared allergies and blocks matching dish names like chicken", () => {
+    const exclusions = extractChatExclusions([
+      "i wnat something spice under 250 and ia m allergic to chicken",
+    ]);
+    expect(exclusions).toContain("chicken");
+    expect(
+      findAllergenConflicts(
+        exclusions,
+        [],
+        [],
+        false,
+        "Hyderabadi Chicken Biryani (Special)",
+        []
+      )
+    ).toContain("chicken");
+    expect(
+      findAllergenConflicts(
+        exclusions,
+        [],
+        [],
+        false,
+        "Mutton Biryani",
+        []
+      )
+    ).toEqual([]);
+    // Word-boundary check: "chicken" must not falsely block "Chickpea Salad",
+    // and "egg" must not falsely block "Veg Fried Rice".
+    expect(
+      findAllergenConflicts(["chicken"], [], [], false, "Chickpea Salad", [])
+    ).toEqual([]);
+    expect(
+      findAllergenConflicts(["egg"], [], [], false, "Veg Fried Rice", [])
+    ).toEqual([]);
   });
 
   it("enforces read vs write scopes on MCP bearer tokens and fails closed on missing scopes", () => {

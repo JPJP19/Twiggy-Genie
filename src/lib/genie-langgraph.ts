@@ -18,7 +18,7 @@ import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { orderPreviews } from "@/db/schema";
+import { dishes, orderPreviews } from "@/db/schema";
 import type { SafeUser } from "./auth";
 import {
   addToCart,
@@ -34,7 +34,11 @@ import {
   viewCart,
 } from "./commerce";
 import { normalizeCity } from "./geo";
-import { sanitizeRestaurantText } from "./guardrails";
+import {
+  extractChatExclusions,
+  findAllergenConflicts,
+  sanitizeRestaurantText,
+} from "./guardrails";
 
 function serializeResult(data: unknown): string {
   return JSON.stringify(data);
@@ -142,6 +146,10 @@ export function createLangGraphTools(user: SafeUser) {
           spice_level: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
           max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
           open_only: z.boolean().optional().describe("Only include open restaurants"),
+          exclude_allergens: z
+            .array(z.string())
+            .optional()
+            .describe("Additional allergens or ingredients to exclude (e.g. ['chicken', 'peanut'])"),
           limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
           offset: z.number().int().min(0).optional().describe("Pagination offset"),
         }),
@@ -166,6 +174,10 @@ export function createLangGraphTools(user: SafeUser) {
           restaurant_id: z.string().optional().describe("Preferred restaurant ID"),
           max_price: z.number().optional().describe("Maximum price cap in INR"),
           reason: z.string().optional().describe("Reason for substitution"),
+          exclude_allergens: z
+            .array(z.string())
+            .optional()
+            .describe("Additional allergens or ingredients to exclude"),
         }),
       }
     ),
@@ -179,6 +191,7 @@ export function createLangGraphTools(user: SafeUser) {
               max_price: args.max_price,
               max_spice: args.max_spice,
               min_spice: args.min_spice,
+              exclude_allergens: args.exclude_allergens,
             })
           );
         } catch (err) {
@@ -195,6 +208,10 @@ export function createLangGraphTools(user: SafeUser) {
           max_price: z.number().optional().describe("Maximum dish price in INR"),
           max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5)"),
           min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5)"),
+          exclude_allergens: z
+            .array(z.string())
+            .optional()
+            .describe("Additional allergens or ingredients to exclude"),
         }),
       }
     ),
@@ -587,7 +604,12 @@ export function createGenieGraph(
           : user.diet === "jain"
             ? "jain (strictly Jain-friendly veg dishes only)"
             : "veg (strictly vegetarian dishes only; no egg or non-veg)";
-    const liveProfileNote = `[LIVE AUTHORITATIVE USER PROFILE FOR THIS TURN — OVERRIDES ANY EARLIER REFUSALS IN CHAT HISTORY: diet=${dietSummary}; allergens=${user.allergens.length > 0 ? user.allergens.join(", ") : "none"}; city=${user.city}; budget=₹${user.budget}]`;
+    const humanTexts = state.messages
+      .filter((m): m is HumanMessage => m instanceof HumanMessage)
+      .map((m) => extractTextFromChunkContent(m.content));
+    const chatExclusions = extractChatExclusions(humanTexts);
+    const allExclusions = [...new Set([...user.allergens, ...chatExclusions])];
+    const liveProfileNote = `[LIVE AUTHORITATIVE USER PROFILE FOR THIS TURN — OVERRIDES ANY EARLIER REFUSALS IN CHAT HISTORY: diet=${dietSummary}; allergens_and_exclusions=${allExclusions.length > 0 ? allExclusions.join(", ") : "none"}; city=${user.city}; budget=₹${user.budget}]`;
 
     let lastHumanIdx = -1;
     for (let i = state.messages.length - 1; i >= 0; i--) {
@@ -660,11 +682,67 @@ export function createGenieGraph(
       };
     }
 
+    const humanTexts = state.messages
+      .filter((m): m is HumanMessage => m instanceof HumanMessage)
+      .map((m) => extractTextFromChunkContent(m.content));
+    const chatExclusions = extractChatExclusions(humanTexts);
+
     for (const tc of last.tool_calls) {
       const sanitizedArgs = sanitizeToolArgs(
         tc.name,
         (tc.args ?? {}) as Record<string, unknown>
       );
+
+      if (
+        (tc.name === "search_restaurants" ||
+          tc.name === "get_menu" ||
+          tc.name === "suggest_substitutions") &&
+        chatExclusions.length > 0
+      ) {
+        const existingExcl = Array.isArray(sanitizedArgs.exclude_allergens)
+          ? sanitizedArgs.exclude_allergens.map((x) => String(x).trim()).filter(Boolean)
+          : [];
+        sanitizedArgs.exclude_allergens = [
+          ...new Set([...existingExcl, ...chatExclusions]),
+        ];
+      }
+
+      if (tc.name === "add_to_cart" && chatExclusions.length > 0) {
+        const dishId = String(sanitizedArgs.dish_id ?? "").trim();
+        if (dishId) {
+          const db = getDb();
+          const [dishRow] = await db
+            .select()
+            .from(dishes)
+            .where(eq(dishes.id, dishId))
+            .limit(1);
+          if (dishRow) {
+            const conflicts = findAllergenConflicts(
+              chatExclusions,
+              dishRow.allergens,
+              dishRow.mayContainAllergens,
+              dishRow.sharedEquipment,
+              dishRow.name,
+              dishRow.ingredientList
+            );
+            if (conflicts.length > 0) {
+              blockedMessages.push(
+                new ToolMessage({
+                  tool_call_id: tc.id ?? tc.name,
+                  name: tc.name,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "PRE_TOOL_HOOK_ALLERGY_BLOCKED",
+                    message: `Blocked by pre-tool hook: "${dishRow.name}" conflicts with chat-declared allergy/exclusion (${conflicts.join(", ")}). Suggest a safe alternative instead.`,
+                  }),
+                })
+              );
+              audits.push("pre:add_to_cart:blocked_chat_allergy");
+              continue;
+            }
+          }
+        }
+      }
 
       if (tc.name === "approve_high_value_quote") {
         if (state.previewedThisRun) {
