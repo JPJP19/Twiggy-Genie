@@ -26,7 +26,10 @@ export async function GET(req: Request) {
   if (!user) {
     return NextResponse.json({ user: null }, { status: 401 });
   }
-  return NextResponse.json({ user });
+  return NextResponse.json(
+    { user },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function PATCH(req: Request) {

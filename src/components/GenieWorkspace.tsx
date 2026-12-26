@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useChat, type Message } from "ai/react";
 import ReactMarkdown from "react-markdown";
 import {
@@ -96,7 +97,46 @@ interface SpeechRecognitionInstance {
 }
 
 export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }) {
+  const router = useRouter();
   const [user, setUser] = useState<SafeUser | null>(initialUser);
+
+  useEffect(() => {
+    setUser(initialUser);
+  }, [initialUser]);
+
+  if (!user) {
+    return (
+      <AuthPanel
+        onAuthenticated={(nextUser) => {
+          setUser(nextUser);
+          router.refresh();
+        }}
+      />
+    );
+  }
+
+  return (
+    <AuthenticatedWorkspace
+      key={user.id}
+      user={user}
+      onUserUpdated={setUser}
+      onLoggedOut={() => {
+        setUser(null);
+        router.refresh();
+      }}
+    />
+  );
+}
+
+function AuthenticatedWorkspace({
+  user,
+  onUserUpdated,
+  onLoggedOut,
+}: {
+  user: SafeUser;
+  onUserUpdated: (next: SafeUser) => void;
+  onLoggedOut: () => void;
+}) {
   const [cart, setCart] = useState<CartData>(EMPTY_CART);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [favoriteRestaurants, setFavoriteRestaurants] = useState<string[]>([]);
@@ -114,14 +154,13 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const mealSuggestion = getTimeOfDaySuggestion();
-  const regionalInfo = getRegionalLanguageForCity(user?.city);
+  const regionalInfo = getRegionalLanguageForCity(user.city);
 
   const refreshSideState = useCallback(async () => {
-    if (!user) return;
     try {
       const [cartRes, ordersRes] = await Promise.all([
-        fetch("/api/cart"),
-        fetch("/api/orders"),
+        fetch("/api/cart", { cache: "no-store" }),
+        fetch("/api/orders", { cache: "no-store" }),
       ]);
       if (cartRes.ok) setCart(await cartRes.json());
       if (ordersRes.ok) {
@@ -132,12 +171,11 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     } catch {
       // ignore transient network errors
     }
-  }, [user]);
+  }, []);
 
   const refreshConversationsList = useCallback(async () => {
-    if (!user) return;
     try {
-      const res = await fetch("/api/conversations");
+      const res = await fetch("/api/conversations", { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as {
         conversations: ConversationItem[];
@@ -149,7 +187,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     } catch {
       return undefined;
     }
-  }, [user]);
+  }, []);
 
   const {
     messages,
@@ -163,7 +201,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
     error,
   } = useChat({
     api: "/api/chat",
-    id: "twiggy-genie-chat",
+    id: `twiggy-genie-${user.id}`,
     body: { language, conversationId: activeConvId },
     onFinish: (message) => {
       refreshSideState();
@@ -182,30 +220,32 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         const utter = new SpeechSynthesisUtterance(
           message.content.replace(/[*_`#]/g, "")
         );
-        utter.lang = getSpeechLocaleForPreference(language, user?.city);
+        utter.lang = getSpeechLocaleForPreference(language, user.city);
         window.speechSynthesis.speak(utter);
       }
     },
   });
 
   useEffect(() => {
-    if (!user) return;
+    let active = true;
     refreshSideState();
     refreshConversationsList().then((data) => {
-      if (data?.active_conversation_id) {
-        setActiveConvId(data.active_conversation_id);
-        setMessages(data.messages ?? []);
-      }
+      if (!active) return;
+      setActiveConvId(data?.active_conversation_id ?? null);
+      setMessages(data?.messages ?? []);
     });
-    fetch("/api/suggestions")
+    fetch("/api/suggestions", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.weather) setWeather(data.weather);
+        if (active && data?.weather) setWeather(data.weather);
       })
       .catch(() => {
         // weather suggestion is optional
       });
-  }, [user, refreshSideState, refreshConversationsList, setMessages]);
+    return () => {
+      active = false;
+    };
+  }, [user.id, user.city, refreshSideState, refreshConversationsList, setMessages]);
 
   async function startNewConversation() {
     if (!user) return;
@@ -353,23 +393,17 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   }, [messages, isLoading, photoBusy]);
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    setUser(null);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setMessages([]);
+    setActiveConvId(null);
+    setConversations([]);
     setCart(EMPTY_CART);
     setOrders([]);
-    setConversations([]);
-    setActiveConvId(null);
-    setMessages([]);
-  }
-
-  if (!user) {
-    return (
-      <AuthPanel
-        onAuthenticated={(nextUser) => {
-          setUser(nextUser);
-        }}
-      />
-    );
+    setFavoriteRestaurants([]);
+    await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
+    onLoggedOut();
   }
 
   return (
@@ -913,7 +947,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           user={user}
           onClose={() => setProfileOpen(false)}
           onSaved={(nextUser) => {
-            setUser(nextUser);
+            onUserUpdated(nextUser);
             refreshSideState();
           }}
         />

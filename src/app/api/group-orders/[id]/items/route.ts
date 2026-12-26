@@ -9,7 +9,7 @@ import {
   groupOrders,
   restaurants,
 } from "@/db/schema";
-import { resolveUserFromRequest } from "@/lib/auth";
+import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
 import { isRestaurantOpenForOrdering } from "@/lib/commerce";
 import {
   findAllergenConflicts,
@@ -61,7 +61,7 @@ export async function POST(
       );
     }
 
-    if (!group.inviteToken || parsed.data.token !== group.inviteToken) {
+    if (!safeTokenEqual(parsed.data.token, group.inviteToken)) {
       return NextResponse.json(
         { error: "Invalid group invitation token." },
         { status: 403 }

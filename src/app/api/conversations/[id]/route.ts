@@ -35,15 +35,18 @@ export async function GET(
     .where(eq(chatMessages.conversationId, conv.id))
     .orderBy(asc(chatMessages.createdAt));
 
-  return NextResponse.json({
-    conversation: conv,
-    messages: msgs.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content: m.content,
-      toolInvocations: m.toolInvocations ?? [],
-    })),
-  });
+  return NextResponse.json(
+    {
+      conversation: conv,
+      messages: msgs.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        toolInvocations: m.toolInvocations ?? [],
+      })),
+    },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function DELETE(

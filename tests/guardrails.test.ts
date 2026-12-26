@@ -20,6 +20,7 @@ import {
 import { calculateOrderFees, computeSimulatedStatus } from "@/lib/commerce";
 import {
   hashPassword,
+  safeTokenEqual,
   signSessionToken,
   validatePasswordStrength,
   verifyPassword,
@@ -223,6 +224,13 @@ describe("auth primitives & password policy", () => {
     expect(normalizeAndValidateEmail("user@localhost")).toBeNull();
     expect(normalizeAndValidateEmail("user@domain.c")).toBeNull();
     expect(normalizeAndValidateEmail("bad email@gmail.com")).toBeNull();
+  });
+
+  it("compares invite/share tokens in constant time and rejects empty or mismatched values", () => {
+    expect(safeTokenEqual("abc123", "abc123")).toBe(true);
+    expect(safeTokenEqual("abc123", "abc124")).toBe(false);
+    expect(safeTokenEqual("", "abc123")).toBe(false);
+    expect(safeTokenEqual(null, "abc123")).toBe(false);
   });
 });
 

@@ -23,7 +23,10 @@ export async function GET(req: Request) {
     listUserOrders(user),
     getUserPreferenceMemory(user.id),
   ]);
-  return NextResponse.json({ orders, memory });
+  return NextResponse.json(
+    { orders, memory },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function POST(req: Request) {

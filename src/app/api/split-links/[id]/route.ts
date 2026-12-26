@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { splitLinks, type SplitShareItem } from "@/db/schema";
-import { resolveUserFromRequest } from "@/lib/auth";
+import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
 
 const payShareSchema = z.object({
   token: z.string().min(1),
@@ -44,7 +44,7 @@ export async function GET(
       { status: 404 }
     );
   }
-  if (link.shareToken !== token) {
+  if (!safeTokenEqual(token, link.shareToken)) {
     return NextResponse.json(
       { error: "Invalid payment link token." },
       { status: 403 }
@@ -97,7 +97,7 @@ export async function POST(
       if (!link) {
         return { error: "Payment link not found.", status: 404 as const };
       }
-      if (link.shareToken !== parsed.data.token) {
+      if (!safeTokenEqual(parsed.data.token, link.shareToken)) {
         return { error: "Invalid payment link token.", status: 403 as const };
       }
       if (link.expiresAt.getTime() <= Date.now()) {

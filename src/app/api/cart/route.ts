@@ -22,7 +22,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const cart = await viewCart(user);
-  return NextResponse.json(cart);
+  return NextResponse.json(cart, {
+    headers: { "Cache-Control": "private, no-store" },
+  });
 }
 
 export async function POST(req: Request) {

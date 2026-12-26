@@ -28,16 +28,19 @@ export async function GET(req: Request) {
       .orderBy(asc(chatMessages.createdAt));
   }
 
-  return NextResponse.json({
-    conversations: list,
-    active_conversation_id: list[0]?.id ?? null,
-    messages: activeMessages.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content: m.content,
-      toolInvocations: m.toolInvocations ?? [],
-    })),
-  });
+  return NextResponse.json(
+    {
+      conversations: list,
+      active_conversation_id: list[0]?.id ?? null,
+      messages: activeMessages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        toolInvocations: m.toolInvocations ?? [],
+      })),
+    },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function POST(req: Request) {

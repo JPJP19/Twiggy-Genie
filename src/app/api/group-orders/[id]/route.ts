@@ -8,7 +8,7 @@ import {
   restaurants,
   users,
 } from "@/db/schema";
-import { resolveUserFromRequest } from "@/lib/auth";
+import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
 import {
   calculateOrderFees,
   isRestaurantOpenForOrdering,
@@ -44,7 +44,7 @@ export async function GET(
   }
 
   const isHost = Boolean(requester && requester.id === group.hostUserId);
-  if (!isHost && (!group.inviteToken || token !== group.inviteToken)) {
+  if (!isHost && !safeTokenEqual(token, group.inviteToken)) {
     return NextResponse.json(
       { error: "Invalid or missing group invitation token." },
       { status: 403 }
