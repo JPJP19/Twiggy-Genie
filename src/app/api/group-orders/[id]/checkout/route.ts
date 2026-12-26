@@ -121,7 +121,9 @@ export async function POST(
           item.participantAllergens ?? [],
           dish.allergens,
           dish.mayContainAllergens,
-          dish.sharedEquipment
+          dish.sharedEquipment,
+          dish.name,
+          dish.ingredientList
         );
         if (conflicts.length > 0) {
           throw new CommerceError(

@@ -40,6 +40,7 @@ import {
   sanitizeToolArgs,
 } from "@/lib/genie-langgraph";
 import { assertMcpScope } from "@/lib/mcp-server";
+import { getClientIp } from "@/lib/rate-limit";
 
 describe("diet guardrails", () => {
   it("enforces jain diet strictly", () => {
@@ -231,6 +232,23 @@ describe("auth primitives & password policy", () => {
     expect(safeTokenEqual("abc123", "abc124")).toBe(false);
     expect(safeTokenEqual("", "abc123")).toBe(false);
     expect(safeTokenEqual(null, "abc123")).toBe(false);
+  });
+
+  it("resists X-Forwarded-For left-edge IP spoofing in rate limiting", () => {
+    const req = new Request("https://example.com/api/auth/login", {
+      headers: {
+        "x-forwarded-for": "1.2.3.4, 203.0.113.9",
+      },
+    });
+    expect(getClientIp(req)).toBe("203.0.113.9");
+
+    const vercelReq = new Request("https://example.com/api/auth/login", {
+      headers: {
+        "x-forwarded-for": "1.2.3.4",
+        "x-vercel-forwarded-for": "198.51.100.7",
+      },
+    });
+    expect(getClientIp(vercelReq)).toBe("198.51.100.7");
   });
 });
 

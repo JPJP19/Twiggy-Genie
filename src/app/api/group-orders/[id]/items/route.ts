@@ -11,6 +11,7 @@ import {
 } from "@/db/schema";
 import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
 import { isRestaurantOpenForOrdering } from "@/lib/commerce";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   findAllergenConflicts,
   isDietCompatible,
@@ -35,6 +36,14 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`group_item:${ip}`, 40, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many group item updates. Please wait briefly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
   const { id } = await context.params;
   const db = getDb();
 
@@ -123,7 +132,9 @@ export async function POST(
       pAllergens,
       dish.allergens,
       dish.mayContainAllergens,
-      dish.sharedEquipment
+      dish.sharedEquipment,
+      dish.name,
+      dish.ingredientList
     );
     if (conflicts.length > 0) {
       return NextResponse.json(
@@ -163,6 +174,10 @@ export async function POST(
         .from(groupOrderItems)
         .innerJoin(dishes, eq(groupOrderItems.dishId, dishes.id))
         .where(eq(groupOrderItems.groupOrderId, group.id));
+
+      if (existingParticipantItems.length >= 50) {
+        throw new Error("GROUP_ITEM_LIMIT");
+      }
 
       const sameParticipant = existingParticipantItems.filter((row) =>
         parsed.data.participant_id && row.participantId
@@ -214,6 +229,12 @@ export async function POST(
       if (error.message === "GROUP_CLOSED") {
         return NextResponse.json(
           { error: "This group order is no longer open." },
+          { status: 400 }
+        );
+      }
+      if (error.message === "GROUP_ITEM_LIMIT") {
+        return NextResponse.json(
+          { error: "Group order has reached the maximum of 50 item entries." },
           { status: 400 }
         );
       }

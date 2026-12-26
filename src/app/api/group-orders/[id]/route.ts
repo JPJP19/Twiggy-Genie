@@ -9,6 +9,7 @@ import {
   users,
 } from "@/db/schema";
 import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   calculateOrderFees,
   isRestaurantOpenForOrdering,
@@ -24,6 +25,14 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`group_get:${ip}`, 60, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait briefly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
   const { id } = await context.params;
   const url = new URL(req.url);
   const token = url.searchParams.get("token")?.trim() || "";
@@ -143,12 +152,15 @@ export async function GET(
         combinedAllergens,
         d.allergens,
         d.mayContainAllergens,
-        d.sharedEquipment
+        d.sharedEquipment,
+        d.name,
+        d.ingredientList
       ).length === 0 &&
       isDietCompatible(hostRow?.diet ?? "veg", d)
   ).length;
 
-  return NextResponse.json({
+  return NextResponse.json(
+    {
     group_order: {
       id: group.id,
       hostName: group.hostName,
@@ -203,5 +215,5 @@ export async function GET(
     })),
     participant_splits: participantSplits,
     ...fees,
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

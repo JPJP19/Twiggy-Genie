@@ -16,7 +16,9 @@ export async function GET(
     const url = new URL(req.url);
     const num = (key: string) => {
       const v = url.searchParams.get(key);
-      return v !== null && v !== "" ? Number(v) : undefined;
+      if (v === null || v === "") return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
     };
 
     const result = await getMenu(user, id, {

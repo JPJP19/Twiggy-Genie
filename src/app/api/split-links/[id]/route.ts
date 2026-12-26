@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { splitLinks, type SplitShareItem } from "@/db/schema";
 import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const payShareSchema = z.object({
   token: z.string().min(1),
@@ -27,6 +28,14 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`split_get:${ip}`, 60, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait briefly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
   const { id } = await context.params;
   const url = new URL(req.url);
   const token = url.searchParams.get("token")?.trim() || "";
@@ -57,22 +66,33 @@ export async function GET(
     );
   }
 
-  return NextResponse.json({
-    id: link.id,
-    creator_name: link.creatorName,
-    order_id: link.orderId,
-    restaurant_name: link.restaurantName,
-    items_summary: link.itemsSummary,
-    total_amount: link.totalAmount,
-    shares: link.shares,
-    expires_at: link.expiresAt.toISOString(),
-  });
+  return NextResponse.json(
+    {
+      id: link.id,
+      creator_name: link.creatorName,
+      order_id: link.orderId,
+      restaurant_name: link.restaurantName,
+      items_summary: link.itemsSummary,
+      total_amount: link.totalAmount,
+      shares: link.shares,
+      expires_at: link.expiresAt.toISOString(),
+    },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`split_pay:${ip}`, 30, 5 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many payment attempts. Please wait briefly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+    );
+  }
   const { id } = await context.params;
   const db = getDb();
 

@@ -675,11 +675,19 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
   }
 
   if (mode === "set" && quantity === 0) {
-    await db
-      .delete(cartItems)
-      .where(
-        and(eq(cartItems.userId, user.id), eq(cartItems.dishId, input.dish_id))
-      );
+    await db.transaction(async (tx) => {
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, user.id))
+        .for("update")
+        .limit(1);
+      await tx
+        .delete(cartItems)
+        .where(
+          and(eq(cartItems.userId, user.id), eq(cartItems.dishId, input.dish_id))
+        );
+    });
     return viewCart(user);
   }
 
@@ -940,7 +948,9 @@ async function assertCartSafeForCheckout(user: SafeUser) {
       user.allergens,
       dish.allergens,
       dish.mayContainAllergens,
-      dish.sharedEquipment
+      dish.sharedEquipment,
+      dish.name,
+      dish.ingredientList
     );
     if (conflicts.length > 0) {
       throw new CommerceError(
@@ -1225,7 +1235,9 @@ export async function placeOrder(
         user.allergens,
         dish.allergens,
         dish.mayContainAllergens,
-        dish.sharedEquipment
+        dish.sharedEquipment,
+        dish.name,
+        dish.ingredientList
       );
       if (conflicts.length > 0) {
         throw new CommerceError(
@@ -1449,6 +1461,7 @@ export async function cancelOrder(user: SafeUser, orderId: string) {
       .select()
       .from(orders)
       .where(and(eq(orders.id, orderId.trim()), eq(orders.userId, user.id)))
+      .for("update")
       .limit(1);
 
     if (!orderRow) {
