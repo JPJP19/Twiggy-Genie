@@ -478,12 +478,13 @@ export function applyPostToolHook(
 const DEFAULT_MODEL_FALLBACKS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3.5-flash",
   "gemini-3-flash-preview",
+  "gemini-3.5-flash",
 ];
 
 const modelCooldownUntil = new Map<string, number>();
 const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+const MODEL_CALL_TIMEOUT_MS = 20_000;
 
 export function getGeminiModelCandidates(): string[] {
   const configured = process.env.GEMINI_MODEL?.trim();
@@ -506,6 +507,11 @@ export function isQuotaOrRateLimitError(err: unknown): boolean {
   );
 }
 
+function isRetryableModelTimeout(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /timed?\s*out|abort/i.test(msg);
+}
+
 export function formatFriendlyLlmError(err: unknown): string {
   if (isQuotaOrRateLimitError(err)) {
     return "Genie hit the temporary AI request limit right now. Please wait a moment and try again, or browse restaurants directly from the menu.";
@@ -514,26 +520,39 @@ export function formatFriendlyLlmError(err: unknown): string {
 }
 
 export async function invokeWithGeminiFallback<T>(
-  runForModel: (modelName: string) => Promise<T>
+  runForModel: (modelName: string, signal: AbortSignal) => Promise<T>
 ): Promise<T> {
   const candidates = getGeminiModelCandidates();
   let lastError: unknown = null;
 
   for (const candidate of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), MODEL_CALL_TIMEOUT_MS);
     try {
-      const result = await runForModel(candidate);
+      const result = await Promise.race([
+        runForModel(candidate, controller.signal),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            "abort",
+            () => reject(new Error(`Model ${candidate} timed out`)),
+            { once: true }
+          );
+        }),
+      ]);
       modelCooldownUntil.delete(candidate);
       return result;
     } catch (err) {
       lastError = err;
-      if (isQuotaOrRateLimitError(err)) {
+      if (isQuotaOrRateLimitError(err) || isRetryableModelTimeout(err)) {
         modelCooldownUntil.set(candidate, Date.now() + QUOTA_COOLDOWN_MS);
         console.warn(
-          `Gemini model ${candidate} hit quota/429; falling back to next available model.`
+          `Gemini model ${candidate} failed (${isQuotaOrRateLimitError(err) ? "quota/429" : "timeout"}); falling back to next available model.`
         );
         continue;
       }
       throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -577,15 +596,18 @@ export function createGenieGraph(
       });
     });
 
-    const response = await invokeWithGeminiFallback(async (modelName) => {
+    const response = await invokeWithGeminiFallback(async (modelName, signal) => {
       const llm = new ChatGoogleGenerativeAI({
         model: modelName,
         apiKey,
         temperature,
         streaming,
+        maxOutputTokens: 900,
         maxRetries: 0,
       }).bindTools(tools);
-      return llm.invoke([new SystemMessage(systemPrompt), ...messagesForLlm]);
+      return llm.invoke([new SystemMessage(systemPrompt), ...messagesForLlm], {
+        signal,
+      });
     });
     return { messages: [response] };
   }
@@ -605,7 +627,7 @@ export function createGenieGraph(
     const blockedMessages: ToolMessage[] = [];
     const audits: string[] = [];
 
-    if (state.toolTurnCount >= 6) {
+    if (state.toolTurnCount >= 4) {
       for (const tc of last.tool_calls) {
         blockedMessages.push(
           new ToolMessage({

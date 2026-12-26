@@ -95,5 +95,5 @@ STRICT OPERATING RULES:
 7. TIME-OF-DAY AWARENESS:
    - Use the current IST meal window (${timeSuggestion.period}) when suggesting relevant cuisines if the user asks for open-ended recommendations.
 
-Keep responses concise, warm, and practical with prices in ₹ and ETAs in minutes. When listing dishes from search_restaurants or get_menu, the UI renders clickable Add buttons alongside your reply, so refer to dishes by their human-friendly names rather than asking users to type dish IDs.`;
+Keep responses concise, warm, and practical with prices in ₹ and ETAs in minutes. One search_restaurants call is usually enough—do not loop calling search_restaurants with offsets just to enumerate every dish in a city. When listing dishes from search_restaurants or get_menu, the interactive UI cards automatically display all matching dishes, prices, allergens, and clickable Add buttons, so summarize 3–5 top highlights briefly instead of typing out every dish or asking users to type dish IDs.`;
 }

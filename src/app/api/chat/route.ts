@@ -23,6 +23,7 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function parseToolOutput(raw: unknown): JSONValue {
   if (typeof raw === "string") {
@@ -199,9 +200,15 @@ export async function POST(req: Request) {
 
   return createDataStreamResponse({
     execute: async (dataStream) => {
+      const abortController = new AbortController();
+      const deadlineTimer = setTimeout(() => abortController.abort(), 48_000);
       const eventStream = graph.streamEvents(
         { messages: lcMessages },
-        { version: "v2", recursionLimit: 50 }
+        {
+          version: "v2",
+          recursionLimit: 30,
+          signal: abortController.signal,
+        }
       );
 
       let assistantText = "";
@@ -216,87 +223,102 @@ export async function POST(req: Request) {
         }
       >();
 
-      for await (const ev of eventStream) {
-        if (ev.event === "on_chat_model_stream") {
-          const text = extractTextFromChunkContent(ev.data?.chunk?.content);
-          if (text) {
-            assistantText += text;
-            dataStream.write(formatDataStreamPart("text", text));
-          }
-        } else if (ev.event === "on_tool_start") {
-          const rawInput = ev.data?.input;
-          let parsedArgs: Record<string, JSONValue> = {};
-          if (typeof rawInput === "string") {
-            try {
-              parsedArgs = JSON.parse(rawInput) as Record<string, JSONValue>;
-            } catch {
-              parsedArgs = {};
+      try {
+        for await (const ev of eventStream) {
+          if (ev.event === "on_chat_model_stream") {
+            const text = extractTextFromChunkContent(ev.data?.chunk?.content);
+            if (text) {
+              assistantText += text;
+              dataStream.write(formatDataStreamPart("text", text));
             }
-          } else if (typeof rawInput === "object" && rawInput !== null) {
-            parsedArgs = rawInput as Record<string, JSONValue>;
-          }
-          toolRecords.set(ev.run_id, {
-            toolCallId: ev.run_id,
-            toolName: ev.name,
-            args: parsedArgs,
-            state: "call",
-          });
-          dataStream.write(
-            formatDataStreamPart("tool_call", {
+          } else if (ev.event === "on_tool_start") {
+            const rawInput = ev.data?.input;
+            let parsedArgs: Record<string, JSONValue> = {};
+            if (typeof rawInput === "string") {
+              try {
+                parsedArgs = JSON.parse(rawInput) as Record<string, JSONValue>;
+              } catch {
+                parsedArgs = {};
+              }
+            } else if (typeof rawInput === "object" && rawInput !== null) {
+              parsedArgs = rawInput as Record<string, JSONValue>;
+            }
+            toolRecords.set(ev.run_id, {
               toolCallId: ev.run_id,
               toolName: ev.name,
               args: parsedArgs,
-            })
-          );
-        } else if (ev.event === "on_tool_end") {
-          const parsedResult = parseToolOutput(ev.data?.output);
-          const rec = toolRecords.get(ev.run_id);
-          if (rec) {
-            rec.state = "result";
-            rec.result = parsedResult;
-          }
-          dataStream.write(
-            formatDataStreamPart("tool_result", {
-              toolCallId: ev.run_id,
-              result: parsedResult,
-            })
-          );
-        } else if (ev.event === "on_chain_end" && ev.name === "pre_tool_hook") {
-          const output = ev.data?.output as
-            | {
-                blockedToolMessages?: {
-                  tool_call_id?: string;
-                  name?: string;
-                  content?: unknown;
-                }[];
-              }
-            | undefined;
-          const blocked = output?.blockedToolMessages ?? [];
-          for (const b of blocked) {
-            const callId = b.tool_call_id || `pre_${ev.run_id}`;
-            const parsedResult = parseToolOutput(b.content);
-            toolRecords.set(callId, {
-              toolCallId: callId,
-              toolName: b.name || "pre_tool_hook",
-              args: {},
-              state: "result",
-              result: parsedResult,
+              state: "call",
             });
             dataStream.write(
               formatDataStreamPart("tool_call", {
-                toolCallId: callId,
-                toolName: b.name || "pre_tool_hook",
-                args: {},
+                toolCallId: ev.run_id,
+                toolName: ev.name,
+                args: parsedArgs,
               })
             );
+          } else if (ev.event === "on_tool_end") {
+            const parsedResult = parseToolOutput(ev.data?.output);
+            const rec = toolRecords.get(ev.run_id);
+            if (rec) {
+              rec.state = "result";
+              rec.result = parsedResult;
+            }
             dataStream.write(
               formatDataStreamPart("tool_result", {
-                toolCallId: callId,
+                toolCallId: ev.run_id,
                 result: parsedResult,
               })
             );
+          } else if (ev.event === "on_chain_end" && ev.name === "pre_tool_hook") {
+            const output = ev.data?.output as
+              | {
+                  blockedToolMessages?: {
+                    tool_call_id?: string;
+                    name?: string;
+                    content?: unknown;
+                  }[];
+                }
+              | undefined;
+            const blocked = output?.blockedToolMessages ?? [];
+            for (const b of blocked) {
+              const callId = b.tool_call_id || `pre_${ev.run_id}`;
+              const parsedResult = parseToolOutput(b.content);
+              toolRecords.set(callId, {
+                toolCallId: callId,
+                toolName: b.name || "pre_tool_hook",
+                args: {},
+                state: "result",
+                result: parsedResult,
+              });
+              dataStream.write(
+                formatDataStreamPart("tool_call", {
+                  toolCallId: callId,
+                  toolName: b.name || "pre_tool_hook",
+                  args: {},
+                })
+              );
+              dataStream.write(
+                formatDataStreamPart("tool_result", {
+                  toolCallId: callId,
+                  result: parsedResult,
+                })
+              );
+            }
           }
         }
+      } catch (streamErr) {
+        if (toolRecords.size === 0 && !assistantText.trim()) {
+          throw streamErr;
+        }
+        console.warn("Chat stream ended early after tool results:", streamErr);
+        if (!assistantText.trim()) {
+          const fallbackText =
+            "Here are the matching dishes I found — you can tap **+ Add** on any card above to add items to your cart.";
+          assistantText = fallbackText;
+          dataStream.write(formatDataStreamPart("text", fallbackText));
+        }
+      } finally {
+        clearTimeout(deadlineTimer);
       }
 
       if (assistantText || toolRecords.size > 0) {
