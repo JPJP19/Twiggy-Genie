@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { authOtpChallenges } from "@/db/schema";
 import {
+  maskEmail,
   OTP_MAX_ATTEMPTS,
   OTP_TTL_MS,
   sendNeonEmailOtp,
@@ -85,7 +86,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ok: true,
-      message: `A new 6-digit verification code was sent to ${challenge.email}.`,
+      message: `A new 6-digit verification code was sent to ${
+        challenge.purpose === "login" ? maskEmail(challenge.email) : challenge.email
+      }.`,
     });
   } catch (error) {
     console.error("OTP resend error:", error);

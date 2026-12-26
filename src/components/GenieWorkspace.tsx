@@ -35,6 +35,7 @@ import {
   getTimeOfDaySuggestion,
   type WeatherContext,
 } from "@/lib/suggestions";
+import { AddressSwitcherModal } from "./AddressSwitcherModal";
 import { AuthPanel } from "./AuthPanel";
 import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
 import { InteractiveToolCards } from "./InteractiveToolCards";
@@ -141,6 +142,7 @@ function AuthenticatedWorkspace({
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [addressSwitcherOpen, setAddressSwitcherOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [language, setLanguage] = useState<LanguagePreference>("english");
@@ -433,13 +435,14 @@ function AuthenticatedWorkspace({
             </div>
             <button
               type="button"
-              onClick={() => setProfileOpen(true)}
+              onClick={() => setAddressSwitcherOpen(true)}
               className="mt-0.5 flex items-center gap-1 text-[11px] text-[#57534E] hover:text-[#E85A1B] transition-colors truncate"
-              title="Edit delivery address & preferences"
+              title="Switch or add delivery address"
             >
               <MapPin className="h-3 w-3 shrink-0 text-[#E85A1B]" />
               <span className="font-semibold text-[#1C1917]">{user.city}</span>
               <span className="truncate">— {user.address}</span>
+              <span className="text-[10px] font-bold text-[#C9460E]">▾</span>
             </button>
           </div>
         </div>
@@ -960,6 +963,17 @@ function AuthenticatedWorkspace({
           </div>
         </div>
       </div>
+
+      {addressSwitcherOpen && (
+        <AddressSwitcherModal
+          user={user}
+          onClose={() => setAddressSwitcherOpen(false)}
+          onAddressChanged={(nextUser) => {
+            onUserUpdated(nextUser);
+            refreshSideState();
+          }}
+        />
+      )}
 
       {profileOpen && (
         <ProfileModal

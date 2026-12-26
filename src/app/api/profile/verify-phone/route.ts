@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { authOtpChallenges, users } from "@/db/schema";
@@ -67,6 +67,18 @@ export async function POST(req: Request) {
               "Please enter a valid 10-digit Indian mobile number or international number with country code (e.g. +91 9876543210).",
           },
           { status: 400 }
+        );
+      }
+
+      const [taken] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.phone, phone), ne(users.id, user.id)))
+        .limit(1);
+      if (taken) {
+        return NextResponse.json(
+          { error: "This mobile number is already registered to another account." },
+          { status: 409 }
         );
       }
 

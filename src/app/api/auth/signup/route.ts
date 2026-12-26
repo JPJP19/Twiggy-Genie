@@ -98,6 +98,19 @@ export async function POST(req: Request) {
       );
     }
 
+    const [existingPhone] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phone, phone))
+      .limit(1);
+
+    if (existingPhone) {
+      return NextResponse.json(
+        { error: "An account with this mobile number already exists. Sign in with Phone + OTP instead." },
+        { status: 409 }
+      );
+    }
+
     const otpRl = await checkRateLimit(`otp_send:${email}`, 5, 10 * 60 * 1000);
     if (!otpRl.allowed) {
       return NextResponse.json(

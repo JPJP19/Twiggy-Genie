@@ -1,8 +1,9 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { users } from "@/db/schema";
+import { userAddresses, users } from "@/db/schema";
 import {
   createBearerToken,
   resolveUserFromRequest,
@@ -61,6 +62,8 @@ export async function PATCH(req: Request) {
         : user.address;
 
     if (parsed.data.name) updates.name = parsed.data.name.trim();
+    const db = getDb();
+
     if (typeof parsed.data.phone === "string") {
       const normalizedPhone = normalizeAndValidatePhone(parsed.data.phone);
       if (!normalizedPhone) {
@@ -73,6 +76,17 @@ export async function PATCH(req: Request) {
         );
       }
       if (normalizedPhone !== user.phone) {
+        const [taken] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.phone, normalizedPhone), ne(users.id, user.id)))
+          .limit(1);
+        if (taken) {
+          return NextResponse.json(
+            { error: "This mobile number is already registered to another account." },
+            { status: 409 }
+          );
+        }
         updates.phone = normalizedPhone;
         updates.phoneVerified = false;
       }
@@ -92,12 +106,51 @@ export async function PATCH(req: Request) {
       updates.budget = parsed.data.budget;
     }
 
-    const db = getDb();
-    const [updated] = await db
-      .update(users)
-      .set(updates)
-      .where(eq(users.id, user.id))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(users)
+        .set(updates)
+        .where(eq(users.id, user.id))
+        .returning();
+
+      if (parsed.data.city || parsed.data.address) {
+        const [existingDefault] = await tx
+          .select()
+          .from(userAddresses)
+          .where(
+            and(
+              eq(userAddresses.userId, user.id),
+              eq(userAddresses.isDefault, true)
+            )
+          )
+          .limit(1);
+
+        if (existingDefault) {
+          await tx
+            .update(userAddresses)
+            .set({
+              city: row.city,
+              address: row.address,
+              lat: row.lat,
+              lng: row.lng,
+            })
+            .where(eq(userAddresses.id, existingDefault.id));
+        } else {
+          await tx.insert(userAddresses).values({
+            id: `addr_${crypto.randomUUID()}`,
+            userId: user.id,
+            label: "Home",
+            city: row.city,
+            address: row.address,
+            lat: row.lat,
+            lng: row.lng,
+            isDefault: true,
+          });
+        }
+      }
+
+      return row;
+    });
 
     return NextResponse.json({ user: toSafeUser(updated) });
   } catch (error) {

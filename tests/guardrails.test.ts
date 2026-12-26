@@ -20,6 +20,7 @@ import {
 import { calculateOrderFees, computeSimulatedStatus } from "@/lib/commerce";
 import {
   formatMaskedPhone,
+  maskEmail,
   normalizeAndValidatePhone,
 } from "@/lib/email-otp";
 import {
@@ -473,5 +474,6 @@ describe("LangGraph pre and post tool hooks", () => {
     expect(normalizeAndValidatePhone("98765")).toBeNull();
     expect(normalizeAndValidatePhone("not-a-phone")).toBeNull();
     expect(formatMaskedPhone("+919876543210")).toBe("+91 ******3210");
+    expect(maskEmail("fef@gmail.com")).toBe("f**@gmail.com");
   });
 });

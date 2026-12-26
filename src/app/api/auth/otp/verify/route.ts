@@ -1,9 +1,9 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { authOtpChallenges, users } from "@/db/schema";
+import { authOtpChallenges, userAddresses, users } from "@/db/schema";
 import { setSessionCookie, toSafeUser } from "@/lib/auth";
 import { OTP_MAX_ATTEMPTS, verifyNeonEmailOtp } from "@/lib/email-otp";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -105,25 +105,10 @@ export async function POST(req: Request) {
         if (!claimed.userId) {
           return { error: "User account not found.", status: 404 as const };
         }
-        const pendingAddress = claimed.pendingSignup;
         const [updatedUser] = await tx
           .update(users)
           .set({
             emailVerified: true,
-            ...(pendingAddress
-              ? {
-                  city: pendingAddress.city,
-                  address: pendingAddress.address,
-                  lat: pendingAddress.lat,
-                  lng: pendingAddress.lng,
-                  ...(pendingAddress.phone
-                    ? {
-                        phone: pendingAddress.phone,
-                        phoneVerified: true,
-                      }
-                    : {}),
-                }
-              : {}),
           })
           .where(eq(users.id, claimed.userId))
           .returning();
@@ -139,12 +124,22 @@ export async function POST(req: Request) {
       }
 
       const [existing] = await tx
-        .select({ id: users.id })
+        .select({ id: users.id, email: users.email, phone: users.phone })
         .from(users)
-        .where(eq(users.email, claimed.email))
+        .where(
+          pending.phone
+            ? or(eq(users.email, claimed.email), eq(users.phone, pending.phone))
+            : eq(users.email, claimed.email)
+        )
         .limit(1);
       if (existing) {
-        return { error: "An account with this email already exists.", status: 409 as const };
+        return {
+          error:
+            existing.phone && pending.phone && existing.phone === pending.phone
+              ? "An account with this mobile number already exists."
+              : "An account with this email already exists.",
+          status: 409 as const,
+        };
       }
 
       const userId = `usr_${crypto.randomUUID()}`;
@@ -168,6 +163,17 @@ export async function POST(req: Request) {
           isEval: false,
         })
         .returning();
+
+      await tx.insert(userAddresses).values({
+        id: `addr_${crypto.randomUUID()}`,
+        userId: created.id,
+        label: "Home",
+        city: pending.city,
+        address: pending.address,
+        lat: pending.lat,
+        lng: pending.lng,
+        isDefault: true,
+      });
 
       return { user: created, status: 201 as const };
     });

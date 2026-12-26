@@ -48,6 +48,14 @@ export function formatMaskedPhone(phone: string | null | undefined): string | nu
   return `${phone.slice(0, 3)} ${"*".repeat(Math.max(2, phone.length - 7))}${phone.slice(-4)}`;
 }
 
+export function maskEmail(email: string): string {
+  const at = email.indexOf("@");
+  if (at <= 1) return email;
+  const local = email.slice(0, at);
+  const domain = email.slice(at);
+  return `${local[0]}${"*".repeat(Math.min(Math.max(local.length - 1, 2), 5))}${domain}`;
+}
+
 function getNeonAuthBaseUrl(): string {
   const url = process.env.NEON_AUTH_BASE_URL?.trim().replace(/\/+$/, "");
   if (!url) {

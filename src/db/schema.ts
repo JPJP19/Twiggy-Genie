@@ -397,3 +397,21 @@ export const orderRatings = pgTable(
   },
   (table) => [uniqueIndex("order_ratings_order_unique_idx").on(table.orderId)]
 );
+
+export const userAddresses = pgTable(
+  "user_addresses",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    label: text("label").notNull().default("Home"),
+    city: text("city").notNull(),
+    address: text("address").notNull(),
+    lat: doublePrecision("lat").notNull(),
+    lng: doublePrecision("lng").notNull(),
+    isDefault: boolean("is_default").notNull().default(false),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("user_addresses_user_idx").on(table.userId)]
+);
