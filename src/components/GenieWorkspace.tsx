@@ -72,9 +72,7 @@ const EMPTY_CART: CartData = {
 };
 
 const QUICK_PROMPTS = [
-  "Order something spicy under ₹300 that arrives in 30 minutes",
   "Show me top rated restaurants near me",
-  "Make it two",
   "Track my latest order",
 ];
 
@@ -153,6 +151,7 @@ function AuthenticatedWorkspace({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const hasSentMessageRef = useRef(false);
   const mealSuggestion = getTimeOfDaySuggestion();
   const regionalInfo = getRegionalLanguageForCity(user.city);
 
@@ -230,10 +229,17 @@ function AuthenticatedWorkspace({
     let active = true;
     refreshSideState();
     refreshConversationsList().then((data) => {
-      if (!active) return;
+      if (!active || hasSentMessageRef.current) return;
       setActiveConvId(data?.active_conversation_id ?? null);
       setMessages(data?.messages ?? []);
     });
+    return () => {
+      active = false;
+    };
+  }, [user.id, refreshSideState, refreshConversationsList, setMessages]);
+
+  useEffect(() => {
+    let active = true;
     fetch("/api/suggestions", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -245,7 +251,7 @@ function AuthenticatedWorkspace({
     return () => {
       active = false;
     };
-  }, [user.id, user.city, refreshSideState, refreshConversationsList, setMessages]);
+  }, [user.city]);
 
   async function startNewConversation() {
     if (!user) return;
@@ -669,19 +675,23 @@ function AuthenticatedWorkspace({
 
                     <div className="mt-5 flex flex-wrap justify-center gap-2">
                       {[
-                        ...(favoriteRestaurants[0]
-                          ? [`Order my usual from ${favoriteRestaurants[0]}`]
-                          : []),
-                        ...(weather?.prompts.slice(0, 1) ?? []),
-                        ...mealSuggestion.prompts,
-                        ...QUICK_PROMPTS,
+                        ...new Set([
+                          ...(favoriteRestaurants[0]
+                            ? [`Order my usual from ${favoriteRestaurants[0]}`]
+                            : []),
+                          ...(weather?.prompts.slice(0, 1) ?? []),
+                          ...mealSuggestion.prompts,
+                          ...(cart.items.length > 0 ? ["Make it two"] : []),
+                          ...QUICK_PROMPTS,
+                        ]),
                       ].map((prompt) => (
                         <button
                           key={prompt}
                           type="button"
-                          onClick={() =>
-                            append({ role: "user", content: prompt })
-                          }
+                          onClick={() => {
+                            hasSentMessageRef.current = true;
+                            append({ role: "user", content: prompt });
+                          }}
                           className="rounded-full border border-[#EADFD0] bg-[#FAF6F0] px-3.5 py-1.5 text-xs font-medium text-[#44403C] hover:border-[#E85A1B] hover:bg-[#FFF2EB] hover:text-[#C9460E] transition-all shadow-2xs"
                         >
                           {prompt}
@@ -774,9 +784,10 @@ function AuthenticatedWorkspace({
                         cart={cart}
                         onCartUpdated={setCart}
                         onOrderPlaced={refreshSideState}
-                        onAskGenie={(prompt) =>
-                          append({ role: "user", content: prompt })
-                        }
+                        onAskGenie={(prompt) => {
+                          hasSentMessageRef.current = true;
+                          append({ role: "user", content: prompt });
+                        }}
                       />
                     )}
                   </div>
@@ -812,7 +823,10 @@ function AuthenticatedWorkspace({
 
           {/* Floating Input Dock */}
           <form
-            onSubmit={handleSubmit}
+            onSubmit={(e) => {
+              hasSentMessageRef.current = true;
+              handleSubmit(e);
+            }}
             className="border-t border-[#EADFD0] bg-[#FFFDF9] px-3 pt-2 pb-3 sm:px-5 sm:pt-2.5 sm:pb-3.5"
           >
             <p className="mx-auto mb-1.5 max-w-4xl text-center text-[11px] text-[#8A8178]">
