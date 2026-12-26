@@ -43,6 +43,13 @@ interface ConversationItem {
   updatedAt: string;
 }
 
+const DIET_LABELS: Record<string, string> = {
+  veg: "Vegetarian",
+  nonveg: "Non-Veg",
+  eggetarian: "Eggetarian",
+  jain: "Jain",
+};
+
 const EMPTY_CART: CartData = {
   restaurant: null,
   items: [],
@@ -511,24 +518,37 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         </div>
       </header>
 
-      {/* Dietary & Budget Guardrail Ribbon */}
+      {/* Dietary & Budget Preferences Ribbon */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EADFD0] bg-[#F5EDE1]/70 px-4 py-1.5 text-[11px] text-[#57534E]">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-bold text-[#1B4D3E]">Active Guardrails:</span>
+          <span className="font-bold text-[#1B4D3E]">Your Preferences:</span>
           <span className="rounded-full bg-[#FFFDF9] px-2.5 py-0.5 border border-[#EADFD0]">
-            Diet: <strong className="text-[#1C1917]">{user.diet}</strong>
-          </span>
-          <span className="rounded-full bg-[#FFFDF9] px-2.5 py-0.5 border border-[#EADFD0]">
-            Blocked:{" "}
+            Diet:{" "}
             <strong className="text-[#1C1917]">
-              {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
+              {DIET_LABELS[user.diet] ?? user.diet}
             </strong>
           </span>
           <span className="rounded-full bg-[#FFFDF9] px-2.5 py-0.5 border border-[#EADFD0]">
-            Budget: <strong className="text-[#1C1917]">₹{user.budget}</strong>
+            {user.allergens.length > 0 ? (
+              <>
+                Avoiding:{" "}
+                <strong className="text-[#1C1917]">
+                  {user.allergens.join(", ")}
+                </strong>
+              </>
+            ) : (
+              <>
+                Allergies: <strong className="text-[#1C1917]">None listed</strong>
+              </>
+            )}
           </span>
           <span className="rounded-full bg-[#FFFDF9] px-2.5 py-0.5 border border-[#EADFD0]">
-            City: <strong className="text-[#1C1917]">{user.city}</strong>
+            Budget: Up to{" "}
+            <strong className="text-[#1C1917]">₹{user.budget}</strong>
+          </span>
+          <span className="rounded-full bg-[#FFFDF9] px-2.5 py-0.5 border border-[#EADFD0]">
+            Delivering in{" "}
+            <strong className="text-[#1C1917]">{user.city}</strong>
           </span>
         </div>
         <button
@@ -537,7 +557,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C9460E] hover:underline"
         >
           <SlidersHorizontal className="h-3 w-3" />
-          Adjust
+          Edit Preferences
         </button>
       </div>
 
