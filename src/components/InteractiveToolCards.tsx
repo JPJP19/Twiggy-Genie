@@ -439,24 +439,6 @@ export function InteractiveToolCards({
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-              <span>
-                <strong className="text-[#1C1917]">Shared equipment:</strong>{" "}
-                {dish.food_safety.shared_equipment
-                  ? "Shared equipment declared"
-                  : "Unknown / not declared"}
-              </span>
-              <span>
-                <strong className="text-[#1C1917]">Verification:</strong>{" "}
-                {dish.food_safety.allergen_verified_by &&
-                dish.food_safety.allergen_verified_by !== "Twiggy Partner Registry"
-                  ? dish.food_safety.allergen_verified_by
-                  : "Unverified (demo dataset)"}
-              </span>
-            </div>
-            <p className="text-[10.5px] text-[#6B635B] leading-relaxed">
-              {dish.food_safety.safety_summary}
-            </p>
           </div>
         )}
       </div>
