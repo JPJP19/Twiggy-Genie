@@ -49,11 +49,15 @@ function checkInMemoryFallback(
 export async function checkRateLimit(
   key: string,
   maxRequests: number,
-  windowMs: number
+  windowMs: number,
+  options?: { failClosedOnDbError?: boolean }
 ): Promise<RateLimitResult> {
   if (!process.env.DATABASE_URL) {
     return checkInMemoryFallback(key, maxRequests, windowMs);
   }
+
+  const failClosed =
+    options?.failClosedOnDbError ?? process.env.NODE_ENV === "production";
 
   try {
     const db = getDb();
@@ -77,7 +81,9 @@ export async function checkRateLimit(
 
     const row = res.rows[0];
     if (!row) {
-      return checkInMemoryFallback(key, maxRequests, windowMs);
+      return failClosed
+        ? { allowed: false, remaining: 0, retryAfterSeconds: 60 }
+        : checkInMemoryFallback(key, maxRequests, windowMs);
     }
 
     const count = Number(row.count);
@@ -99,6 +105,9 @@ export async function checkRateLimit(
       retryAfterSeconds: 0,
     };
   } catch {
+    if (failClosed) {
+      return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
+    }
     return checkInMemoryFallback(key, maxRequests, windowMs);
   }
 }

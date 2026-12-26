@@ -58,19 +58,60 @@ function serializeError(err: unknown): string {
 }
 
 const CONFIRM_POSITIVE =
-  /\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|place\s+(?:the\s+)?order|place\s+it|order\s+it|ok|okay|sure|proceed|haan|haa|theek\s+hai|kar\s+do|order\s+karo|done|approved?)\b/i;
-const CONFIRM_NEGATIVE_OR_CHANGE =
-  /\b(no|nope|nah|cancel|stop|wait|hold\s+on|change|swap|instead|remove|modify|edit|don'?t|do\s+not|mat)\b/i;
+  /\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|place\s+(?:the\s+)?order|place\s+it|order\s+it|ok|okay|sure|proceed|haan|haa|theek\s+hai|kar\s+do|order\s+karo|approved?)\b/i;
+const CONFIRM_NEGATIVE_OR_DEFERRAL =
+  /\b(no|nope|nah|not\s+yet|cancel|stop|wait|hold\s+on|later|change|swap|instead|remove|modify|edit|don'?t|do\s+not|mat|once\s+you|when\s+you|if\s+you|find\s+a|suitable|recommend)\b/i;
 
 /**
- * Deterministic check that the user's latest message explicitly confirms placing
- * the previewed order and does not request cancellation or edits.
+ * Deterministic check that the user's message is an affirmative approval
+ * and NOT a deferral ("not yet"), rejection, or initial conditional request
+ * ("Please place the order once you find...").
  */
 export function isExplicitOrderConfirmation(text: string): boolean {
   const cleaned = text.trim();
   if (!cleaned) return false;
-  if (CONFIRM_NEGATIVE_OR_CHANGE.test(cleaned)) return false;
+  if (CONFIRM_NEGATIVE_OR_DEFERRAL.test(cleaned)) return false;
   return CONFIRM_POSITIVE.test(cleaned);
+}
+
+/**
+ * Verifies that an approval message was sent strictly AFTER the preview quote
+ * in a subsequent conversational turn (at least one prior AIMessage before it,
+ * not created in the same turn, and timestamp > previewCreatedAtMs when known).
+ */
+export function isPostPreviewUserApproval(params: {
+  messages: BaseMessage[];
+  latestHumanText: string;
+  latestHumanSentAtMs?: number;
+  previewCreatedAtMs?: number;
+  previewedThisRun: boolean;
+}): boolean {
+  if (params.previewedThisRun) return false;
+  if (!isExplicitOrderConfirmation(params.latestHumanText)) return false;
+
+  // Must have a prior assistant message before the latest human message
+  let lastHumanIdx = -1;
+  for (let i = params.messages.length - 1; i >= 0; i--) {
+    if (params.messages[i] instanceof HumanMessage) {
+      lastHumanIdx = i;
+      break;
+    }
+  }
+  if (lastHumanIdx <= 0) return false;
+  const hasPriorAssistant = params.messages
+    .slice(0, lastHumanIdx)
+    .some((m) => m instanceof AIMessage);
+  if (!hasPriorAssistant) return false;
+
+  if (
+    typeof params.latestHumanSentAtMs === "number" &&
+    typeof params.previewCreatedAtMs === "number" &&
+    params.latestHumanSentAtMs <= params.previewCreatedAtMs
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 export function createLangGraphTools(user: SafeUser) {
@@ -238,7 +279,9 @@ export function createLangGraphTools(user: SafeUser) {
     tool(
       async (args) => {
         try {
-          return serializeResult(await placeOrder(user, args));
+          return serializeResult(
+            await placeOrder(user, { ...args, require_user_consent: true })
+          );
         } catch (err) {
           return serializeError(err);
         }
@@ -504,6 +547,77 @@ export function createGenieGraph(
         (tc.args ?? {}) as Record<string, unknown>
       );
 
+      if (tc.name === "approve_high_value_quote") {
+        if (state.previewedThisRun) {
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_HIGH_VALUE_CONSENT_REQUIRED",
+                message:
+                  "Blocked by pre-tool hook: cannot approve >₹2,000 quote in the same turn as preview_order. Present the total to the user and wait for explicit approval in a new reply.",
+              }),
+            })
+          );
+          audits.push("pre:approve_high_value_quote:blocked_same_turn");
+          continue;
+        }
+
+        const confId = String(sanitizedArgs.confirmation_id ?? "").trim();
+        const db = getDb();
+        const [quote] = confId
+          ? await db
+              .select()
+              .from(orderPreviews)
+              .where(
+                and(
+                  eq(orderPreviews.id, confId),
+                  eq(orderPreviews.userId, user.id)
+                )
+              )
+              .limit(1)
+          : [];
+
+        const latestHumanMsg = [...state.messages]
+          .reverse()
+          .find((m) => m instanceof HumanMessage);
+        const latestHumanText = latestHumanMsg
+          ? extractTextFromChunkContent(latestHumanMsg.content)
+          : "";
+        const sentAtMs =
+          typeof latestHumanMsg?.additional_kwargs?.sentAtMs === "number"
+            ? latestHumanMsg.additional_kwargs.sentAtMs
+            : undefined;
+
+        if (
+          !quote ||
+          !isPostPreviewUserApproval({
+            messages: state.messages,
+            latestHumanText,
+            latestHumanSentAtMs: sentAtMs,
+            previewCreatedAtMs: quote.createdAt.getTime(),
+            previewedThisRun: state.previewedThisRun,
+          })
+        ) {
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_HIGH_VALUE_CONSENT_REQUIRED",
+                message:
+                  "Blocked by pre-tool hook: explicit user approval received AFTER the >₹2,000 quote preview is required before calling approve_high_value_quote.",
+              }),
+            })
+          );
+          audits.push("pre:approve_high_value_quote:blocked_missing_consent");
+          continue;
+        }
+      }
+
       if (tc.name === "place_order") {
         if (state.previewedThisRun) {
           const payload = {
@@ -579,9 +693,21 @@ export function createGenieGraph(
         const latestHumanText = latestHumanMsg
           ? extractTextFromChunkContent(latestHumanMsg.content)
           : "";
+        const sentAtMs =
+          typeof latestHumanMsg?.additional_kwargs?.sentAtMs === "number"
+            ? latestHumanMsg.additional_kwargs.sentAtMs
+            : undefined;
 
         if (preview && !preview.userConfirmedAt) {
-          if (!isExplicitOrderConfirmation(latestHumanText)) {
+          if (
+            !isPostPreviewUserApproval({
+              messages: state.messages,
+              latestHumanText,
+              latestHumanSentAtMs: sentAtMs,
+              previewCreatedAtMs: preview.createdAt.getTime(),
+              previewedThisRun: state.previewedThisRun,
+            })
+          ) {
             blockedMessages.push(
               new ToolMessage({
                 tool_call_id: tc.id ?? tc.name,
@@ -590,7 +716,7 @@ export function createGenieGraph(
                   ok: false,
                   error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
                   message:
-                    "Blocked by pre-tool hook: ordinary order placement requires an explicit affirmative user reply after preview_order.",
+                    "Blocked by pre-tool hook: order placement requires an explicit affirmative user message sent AFTER preview_order.",
                 }),
               })
             );
@@ -728,6 +854,7 @@ export function createGenieGraph(
 export interface ChatHistoryMessage {
   role: string;
   content: string;
+  createdAtMs?: number;
   toolInvocations?: {
     toolName: string;
     state: string;
@@ -741,7 +868,12 @@ export function toLangChainMessages(messages: ChatHistoryMessage[]): BaseMessage
     .filter((m) => m.role === "user" || m.role === "assistant")
     .map((m) => {
       if (m.role === "user") {
-        return new HumanMessage(m.content || "");
+        return new HumanMessage({
+          content: m.content || "",
+          ...(typeof m.createdAtMs === "number"
+            ? { additional_kwargs: { sentAtMs: m.createdAtMs } }
+            : {}),
+        });
       }
 
       let text = m.content || "";

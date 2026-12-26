@@ -247,6 +247,7 @@ export const groupOrderItems = pgTable(
     groupOrderId: text("group_order_id")
       .notNull()
       .references(() => groupOrders.id, { onDelete: "cascade" }),
+    participantId: text("participant_id"),
     contributorName: text("contributor_name").notNull(),
     participantDiet: text("participant_diet").$type<DietType>().notNull().default("veg"),
     participantAllergens: jsonb("participant_allergens")

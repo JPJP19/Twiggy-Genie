@@ -20,6 +20,7 @@ import {
 
 const addGroupItemSchema = z.object({
   token: z.string().min(1),
+  participant_id: z.string().min(1).max(100).optional(),
   contributor_name: z.string().min(1).max(60),
   participant_diet: z
     .enum(["veg", "jain", "eggetarian", "nonveg"])
@@ -148,9 +149,12 @@ export async function POST(
         throw new Error("DIFFERENT_RESTAURANT");
       }
 
-      const contributorKey = parsed.data.contributor_name.trim().toLowerCase();
+      const contributorKey =
+        parsed.data.participant_id?.trim() ||
+        parsed.data.contributor_name.trim().toLowerCase();
       const existingParticipantItems = await tx
         .select({
+          participantId: groupOrderItems.participantId,
           contributorName: groupOrderItems.contributorName,
           participantBudget: groupOrderItems.participantBudget,
           unitPrice: dishes.price,
@@ -160,8 +164,11 @@ export async function POST(
         .innerJoin(dishes, eq(groupOrderItems.dishId, dishes.id))
         .where(eq(groupOrderItems.groupOrderId, group.id));
 
-      const sameParticipant = existingParticipantItems.filter(
-        (row) => row.contributorName.trim().toLowerCase() === contributorKey
+      const sameParticipant = existingParticipantItems.filter((row) =>
+        parsed.data.participant_id && row.participantId
+          ? row.participantId === parsed.data.participant_id.trim()
+          : row.contributorName.trim().toLowerCase() ===
+            parsed.data.contributor_name.trim().toLowerCase()
       );
       const statedBudgets = sameParticipant
         .map((r) => r.participantBudget)
@@ -191,6 +198,7 @@ export async function POST(
       await tx.insert(groupOrderItems).values({
         id: crypto.randomUUID(),
         groupOrderId: group.id,
+        participantId: parsed.data.participant_id?.trim() || contributorKey,
         contributorName: parsed.data.contributor_name.trim(),
         participantDiet: pDiet,
         participantAllergens: pAllergens,

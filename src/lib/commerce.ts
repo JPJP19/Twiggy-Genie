@@ -8,6 +8,7 @@ import {
   orderPreviews,
   orders,
   restaurants,
+  users,
   type OrderStatus,
   type QuoteItemSnapshot,
 } from "@/db/schema";
@@ -638,6 +639,14 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
   }
 
   await db.transaction(async (tx) => {
+    // Serialize concurrent cart mutations for this user.
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("update")
+      .limit(1);
+
     const [dish] = await tx
       .select()
       .from(dishes)
@@ -707,7 +716,8 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
     const existing = await tx
       .select()
       .from(cartItems)
-      .where(eq(cartItems.userId, user.id));
+      .where(eq(cartItems.userId, user.id))
+      .for("update");
 
     const otherRestaurant = existing.find(
       (item) => item.restaurantId !== restaurant.id
@@ -988,6 +998,13 @@ export async function approveHighValueQuote(
       400
     );
   }
+  if (quote.totalAmount <= HIGH_VALUE_THRESHOLD_INR) {
+    throw new CommerceError(
+      "HIGH_VALUE_NOT_REQUIRED",
+      `Quote total ₹${quote.totalAmount} does not exceed ₹${HIGH_VALUE_THRESHOLD_INR}.`,
+      400
+    );
+  }
   if (quote.totalAmount !== Math.round(expectedTotal)) {
     throw new CommerceError(
       "QUOTE_AMOUNT_MISMATCH",
@@ -1003,6 +1020,7 @@ export async function approveHighValueQuote(
     .set({
       highValueApprovedAt: approvedAt,
       highValueApprovedAmount: quote.totalAmount,
+      userConfirmedAt: quote.userConfirmedAt ?? approvedAt,
     })
     .where(eq(orderPreviews.id, quote.id));
 
@@ -1013,11 +1031,29 @@ export async function approveHighValueQuote(
   };
 }
 
+export async function recordOrderQuoteConsent(
+  userId: string,
+  confirmationId: string
+): Promise<void> {
+  const db = getDb();
+  await db
+    .update(orderPreviews)
+    .set({ userConfirmedAt: new Date() })
+    .where(
+      and(
+        eq(orderPreviews.id, confirmationId.trim()),
+        eq(orderPreviews.userId, userId),
+        eq(orderPreviews.used, false)
+      )
+    );
+}
+
 export async function placeOrder(
   user: SafeUser,
   input: {
     confirmation_id: string;
     high_value_confirmed?: boolean;
+    require_user_consent?: boolean;
   }
 ) {
   const confId = input.confirmation_id?.trim();
@@ -1034,6 +1070,14 @@ export async function placeOrder(
   const placedAt = new Date();
 
   const created = await db.transaction(async (tx) => {
+    // Serialize against concurrent cart updates for this user.
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("update")
+      .limit(1);
+
     // Atomically claim the quote first so concurrent checkouts cannot both pass.
     const claimedQuotes = await tx
       .update(orderPreviews)
@@ -1075,6 +1119,19 @@ export async function placeOrder(
       );
     }
 
+    if (
+      input.require_user_consent &&
+      (!preview.userConfirmedAt ||
+        preview.userConfirmedAt.getTime() < preview.createdAt.getTime())
+    ) {
+      throw new CommerceError(
+        "USER_CONSENT_REQUIRED",
+        "Explicit user approval received after preview_order is required before placing this order.",
+        400,
+        { confirmation_id: preview.id }
+      );
+    }
+
     if (preview.requiresHighValueConfirm && !preview.highValueApprovedAt) {
       throw new CommerceError(
         "HIGH_VALUE_APPROVAL_REQUIRED",
@@ -1088,7 +1145,7 @@ export async function placeOrder(
       );
     }
 
-    // Re-read & validate the live cart inside the same transaction.
+    // Re-read & lock cart rows inside the same transaction.
     const cartRows = await tx
       .select({
         cartItem: cartItems,
@@ -1098,7 +1155,8 @@ export async function placeOrder(
       .from(cartItems)
       .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
       .innerJoin(restaurants, eq(cartItems.restaurantId, restaurants.id))
-      .where(eq(cartItems.userId, user.id));
+      .where(eq(cartItems.userId, user.id))
+      .for("update", { of: cartItems });
 
     if (cartRows.length === 0) {
       throw new CommerceError("EMPTY_CART", "Your cart is empty.", 400);

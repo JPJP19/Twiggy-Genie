@@ -26,7 +26,8 @@ export function assertMcpScope(
   scopes: string[] | undefined,
   scope: "mcp:read" | "mcp:write"
 ) {
-  const effective = scopes ?? ["mcp:read", "mcp:write"];
+  // Fail closed when scopes are absent or empty.
+  const effective = Array.isArray(scopes) ? scopes : [];
   if (!effective.includes(scope)) {
     throw new CommerceError(
       "FORBIDDEN_SCOPE",

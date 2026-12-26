@@ -99,6 +99,7 @@ export async function POST(
         { restaurantId: string; quantity: number }
       >();
       const participantTotals = new Map<string, number>();
+      const participantSpendByKey = new Map<string, number>();
       const participantBudgets = new Map<string, number>();
 
       for (const { item, dish, restaurant } of items) {
@@ -136,15 +137,21 @@ export async function POST(
           quantity: (prev?.quantity ?? 0) + item.quantity,
         });
 
-        const nextSpend =
+        participantTotals.set(
+          item.contributorName,
           (participantTotals.get(item.contributorName) ?? 0) +
-          dish.price * item.quantity;
-        participantTotals.set(item.contributorName, nextSpend);
+            dish.price * item.quantity
+        );
+
+        const pKey = item.participantId || item.contributorName.trim().toLowerCase();
+        const nextSpend =
+          (participantSpendByKey.get(pKey) ?? 0) + dish.price * item.quantity;
+        participantSpendByKey.set(pKey, nextSpend);
 
         if (typeof item.participantBudget === "number" && item.participantBudget > 0) {
-          const prevCap = participantBudgets.get(item.contributorName);
+          const prevCap = participantBudgets.get(pKey);
           const cap = prevCap ? Math.min(prevCap, item.participantBudget) : item.participantBudget;
-          participantBudgets.set(item.contributorName, cap);
+          participantBudgets.set(pKey, cap);
           if (nextSpend > cap) {
             throw new CommerceError(
               "PARTICIPANT_BUDGET_EXCEEDED",

@@ -8,13 +8,17 @@ import {
   Flame,
   Info,
   MapPin,
+  Minus,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Star,
   Store,
+  Utensils,
 } from "lucide-react";
 import type { DietType } from "@/db/schema";
+import { getDishImageUrl, getRestaurantImageUrl } from "@/lib/food-images";
 import { isDietCompatible, type FoodSafetyProfile } from "@/lib/guardrails";
 import type { CartData } from "./CartSidebar";
 import { LiveOrderCard } from "./LiveOrderCard";
@@ -27,6 +31,7 @@ interface DishResult {
   spice_level: number;
   allergens: string[];
   price: number;
+  prep_minutes?: number;
   eta_minutes: number;
   rating: number;
   safe_for_user?: boolean;
@@ -92,9 +97,28 @@ interface SubstitutionAlt {
   jain_friendly: boolean;
   spice_level: number;
   price: number;
+  prep_minutes?: number;
   eta_minutes: number;
   rating: number;
   food_safety?: FoodSafetyProfile;
+}
+
+function VegDot({ type }: { type: "veg" | "egg" | "nonveg" }) {
+  const styles =
+    type === "veg"
+      ? { box: "border-[#1B4D3E]", dot: "bg-[#1B4D3E]", label: "Vegetarian" }
+      : type === "egg"
+        ? { box: "border-amber-600", dot: "bg-amber-500", label: "Contains egg" }
+        : { box: "border-rose-600", dot: "bg-rose-600", label: "Non-vegetarian" };
+
+  return (
+    <span
+      title={styles.label}
+      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border-[1.5px] bg-white ${styles.box}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${styles.dot}`} />
+    </span>
+  );
 }
 
 export function InteractiveToolCards({
@@ -112,7 +136,7 @@ export function InteractiveToolCards({
   onOrderPlaced: () => void;
   onAskGenie: (prompt: string) => void;
 }) {
-  const [addingId, setAddingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [justAddedIds, setJustAddedIds] = useState<Record<string, boolean>>({});
   const [openSafetyIds, setOpenSafetyIds] = useState<Record<string, boolean>>({});
   const [actionError, setActionError] = useState<string | null>(null);
@@ -146,7 +170,7 @@ export function InteractiveToolCards({
   );
 
   async function handleAddDish(dishId: string, restaurantId?: string) {
-    setAddingId(dishId);
+    setBusyId(dishId);
     setActionError(null);
     try {
       const clearExisting =
@@ -172,9 +196,33 @@ export function InteractiveToolCards({
       setJustAddedIds((prev) => ({ ...prev, [dishId]: true }));
       setTimeout(() => {
         setJustAddedIds((prev) => ({ ...prev, [dishId]: false }));
-      }, 1500);
+      }, 1400);
     } finally {
-      setAddingId(null);
+      setBusyId(null);
+    }
+  }
+
+  async function handleSetQty(dishId: string, quantity: number) {
+    setBusyId(dishId);
+    setActionError(null);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dish_id: dishId,
+          quantity: Math.max(0, quantity),
+          mode: "set",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.message || "Could not update quantity.");
+        return;
+      }
+      onCartUpdated(data);
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -226,143 +274,194 @@ export function InteractiveToolCards({
 
   function renderDishRow(
     dish: DishResult,
-    restaurant: Pick<RestaurantResult, "id" | "is_open">
+    restaurant: Pick<RestaurantResult, "id" | "is_open"> & { cuisine?: string }
   ) {
     const qtyInCart = cartQtyMap.get(dish.id) ?? 0;
     const isJustAdded = justAddedIds[dish.id];
     const safetyOpen = Boolean(openSafetyIds[dish.id]);
     const disabled =
       !restaurant.is_open ||
-      addingId === dish.id ||
+      busyId === dish.id ||
       dish.safe_for_user === false;
+    const imgUrl = getDishImageUrl(dish.name, restaurant.cuisine);
+    const vStatus = dish.food_safety?.verification_status;
 
     return (
       <div
         key={dish.id}
-        className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 space-y-1.5"
+        className="group rounded-xl border border-[#EADFD0] bg-white p-2.5 transition-all hover:border-[#D9C6AE] hover:shadow-xs space-y-2"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className={`inline-block h-2.5 w-2.5 shrink-0 rounded-xs border ${
-                  dish.veg_type === "veg"
-                    ? "border-emerald-600 bg-emerald-500"
-                    : dish.veg_type === "egg"
-                      ? "border-amber-600 bg-amber-500"
-                      : "border-rose-600 bg-rose-500"
-                }`}
-              />
-              <span className="text-xs font-semibold text-slate-900">
-                {dish.name}
-              </span>
-              {dish.jain_friendly && (
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                  Jain
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <img
+              src={imgUrl}
+              alt={dish.name}
+              loading="lazy"
+              className="h-16 w-16 shrink-0 rounded-xl object-cover border border-[#EADFD0] bg-[#F5EDE1]"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <VegDot type={dish.veg_type} />
+                <span className="text-xs font-bold text-[#1C1917] leading-snug">
+                  {dish.name}
                 </span>
-              )}
-              {dish.food_safety && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenSafetyIds((p) => ({ ...p, [dish.id]: !p[dish.id] }))
-                  }
-                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    dish.food_safety.verification_status === "VERIFIED"
-                      ? "bg-emerald-50 text-emerald-700"
-                      : dish.food_safety.verification_status === "MAY_CONTAIN_RISK"
-                        ? "bg-rose-50 text-rose-700"
-                        : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {dish.food_safety.verification_status === "VERIFIED" ? (
-                    <ShieldCheck className="h-3 w-3" />
-                  ) : dish.food_safety.verification_status === "MAY_CONTAIN_RISK" ? (
-                    <ShieldAlert className="h-3 w-3" />
-                  ) : (
-                    <Info className="h-3 w-3" />
-                  )}
-                  {dish.food_safety.verification_status === "VERIFIED"
-                    ? "Verified"
-                    : "Safety Info"}
-                </button>
-              )}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-              <span className="font-semibold text-slate-800">₹{dish.price}</span>
-              <span className="inline-flex items-center gap-0.5">
-                <Clock className="h-3 w-3" />
-                {dish.eta_minutes}m
-              </span>
-              <span className="inline-flex items-center gap-0.5">
-                <Flame className="h-3 w-3 text-orange-500" />
-                {dish.spice_level === 0 ? "0/5 (Non-spicy)" : `${dish.spice_level}/5`}
-              </span>
-              <span className="inline-flex items-center gap-0.5">
-                <Star className="h-3 w-3 text-amber-500" />
-                {dish.rating}
-              </span>
+                {dish.jain_friendly && (
+                  <span className="rounded-full bg-[#EAF3EF] px-2 py-0.5 text-[10px] font-semibold text-[#1B4D3E] border border-[#C8DDD4]">
+                    Jain
+                  </span>
+                )}
+                {dish.food_safety && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenSafetyIds((p) => ({ ...p, [dish.id]: !p[dish.id] }))
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border transition-colors ${
+                      vStatus === "VERIFIED"
+                        ? "bg-[#EAF3EF] text-[#1B4D3E] border-[#C8DDD4]"
+                        : vStatus === "MAY_CONTAIN_RISK"
+                          ? "bg-rose-50 text-rose-700 border-rose-200"
+                          : "bg-[#FAF6F0] text-[#57534E] border-[#EADFD0] hover:bg-[#F5EDE1]"
+                    }`}
+                  >
+                    {vStatus === "VERIFIED" ? (
+                      <ShieldCheck className="h-3 w-3" />
+                    ) : vStatus === "MAY_CONTAIN_RISK" ? (
+                      <ShieldAlert className="h-3 w-3" />
+                    ) : (
+                      <Info className="h-3 w-3" />
+                    )}
+                    {vStatus === "VERIFIED"
+                      ? "Verified"
+                      : vStatus === "MAY_CONTAIN_RISK"
+                        ? "Cross-Contact Risk"
+                        : "Safety (Unverified)"}
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#57534E]">
+                <span className="text-xs font-extrabold text-[#1C1917]">
+                  ₹{dish.price}
+                </span>
+                <span className="inline-flex items-center gap-0.5">
+                  <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                  <span className="font-semibold text-[#1C1917]">{dish.rating}</span>
+                </span>
+                <span className="inline-flex items-center gap-0.5">
+                  <Clock className="h-3 w-3 text-[#8A8178]" />
+                  {typeof dish.prep_minutes === "number"
+                    ? `${dish.prep_minutes}m prep • ~${dish.eta_minutes}m est.`
+                    : `~${dish.eta_minutes}m est.`}
+                </span>
+                <span className="inline-flex items-center gap-0.5">
+                  <Flame className="h-3 w-3 text-[#E85A1B]" />
+                  {dish.spice_level === 0
+                    ? "Non-spicy (0/5)"
+                    : `Spice ${dish.spice_level}/5`}
+                </span>
+              </div>
+
               {dish.allergens.length > 0 && (
-                <span className="text-[10px] text-slate-400">
+                <div className="mt-1 text-[10px] font-medium text-amber-800">
                   Contains: {dish.allergens.join(", ")}
-                </span>
+                </div>
               )}
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => handleAddDish(dish.id, restaurant.id)}
-            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              !restaurant.is_open
-                ? "bg-slate-100 text-slate-400 cursor-not-allowed"
-                : isJustAdded
-                  ? "bg-emerald-600 text-white"
-                  : "bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-600 hover:text-white"
-            }`}
-          >
+          <div className="shrink-0 pt-0.5">
             {!restaurant.is_open ? (
-              "Closed"
-            ) : isJustAdded ? (
-              <>
-                <Check className="h-3.5 w-3.5" />
-                Added
-              </>
+              <span className="inline-block rounded-lg bg-[#F5EDE1] px-2.5 py-1.5 text-[11px] font-semibold text-[#8A8178]">
+                Closed
+              </span>
+            ) : qtyInCart > 0 ? (
+              <div className="inline-flex items-center gap-1 rounded-xl border border-[#C8DDD4] bg-[#EAF3EF] px-1 py-0.5 shadow-2xs">
+                <button
+                  type="button"
+                  disabled={busyId === dish.id}
+                  onClick={() => handleSetQty(dish.id, qtyInCart - 1)}
+                  aria-label={`Decrease ${dish.name}`}
+                  className="rounded-lg p-1 text-[#1B4D3E] hover:bg-white transition-colors"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <span className="min-w-[1.25rem] text-center text-xs font-bold text-[#1B4D3E]">
+                  {qtyInCart}
+                </span>
+                <button
+                  type="button"
+                  disabled={busyId === dish.id}
+                  onClick={() => handleSetQty(dish.id, qtyInCart + 1)}
+                  aria-label={`Increase ${dish.name}`}
+                  className="rounded-lg p-1 text-[#1B4D3E] hover:bg-white transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
             ) : (
-              <>
-                <Plus className="h-3.5 w-3.5" />
-                {qtyInCart > 0 ? `Add (${qtyInCart})` : "Add"}
-              </>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => handleAddDish(dish.id, restaurant.id)}
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold transition-all shadow-2xs ${
+                  isJustAdded
+                    ? "bg-[#1B4D3E] text-white"
+                    : "border border-[#E85A1B]/30 bg-[#FFF2EB] text-[#C9460E] hover:bg-[#E85A1B] hover:text-white hover:border-[#E85A1B]"
+                }`}
+              >
+                {isJustAdded ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Added
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    Add
+                  </>
+                )}
+              </button>
             )}
-          </button>
+          </div>
         </div>
 
         {safetyOpen && dish.food_safety && (
-          <div className="rounded-md border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600 space-y-0.5">
+          <div className="rounded-xl border border-[#EADFD0] bg-[#FAF6F0] p-2.5 text-[11px] text-[#44403C] space-y-1">
             {dish.food_safety.ingredient_list.length > 0 && (
               <div>
-                <strong>Ingredients:</strong>{" "}
+                <strong className="text-[#1C1917]">Declared ingredients:</strong>{" "}
                 {dish.food_safety.ingredient_list.join(", ")}
               </div>
             )}
-            <div>
-              <strong>Catalogue allergens:</strong>{" "}
-              {dish.food_safety.contains_allergens.join(", ") || "None listed"}
-              {dish.food_safety.may_contain_allergens.length > 0
-                ? ` • May contain: ${dish.food_safety.may_contain_allergens.join(", ")}`
-                : ""}
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+              <span>
+                <strong className="text-[#1C1917]">Catalogue allergens:</strong>{" "}
+                {dish.food_safety.contains_allergens.join(", ") || "None listed"}
+              </span>
+              {dish.food_safety.may_contain_allergens.length > 0 && (
+                <span>
+                  <strong className="text-[#1C1917]">May contain:</strong>{" "}
+                  {dish.food_safety.may_contain_allergens.join(", ")}
+                </span>
+              )}
             </div>
-            <div>
-              <strong>Cross-contact risk:</strong>{" "}
-              {dish.food_safety.shared_equipment
-                ? "Shared equipment declared"
-                : "Not declared"}
-              {" • "}
-              <strong>Verification:</strong>{" "}
-              {dish.food_safety.allergen_verified_by || "Unverified (demo dataset)"}
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+              <span>
+                <strong className="text-[#1C1917]">Shared equipment:</strong>{" "}
+                {dish.food_safety.shared_equipment
+                  ? "Shared equipment declared"
+                  : "Unknown / not declared"}
+              </span>
+              <span>
+                <strong className="text-[#1C1917]">Verification:</strong>{" "}
+                {dish.food_safety.allergen_verified_by ||
+                  "Unverified (demo dataset)"}
+              </span>
             </div>
-            <div className="text-slate-500">{dish.food_safety.safety_summary}</div>
+            <p className="text-[10.5px] text-[#6B635B] leading-relaxed">
+              {dish.food_safety.safety_summary}
+            </p>
           </div>
         )}
       </div>
@@ -372,7 +471,7 @@ export function InteractiveToolCards({
   return (
     <div className="mt-3 space-y-3">
       {actionError && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
           {actionError}
         </div>
       )}
@@ -383,16 +482,18 @@ export function InteractiveToolCards({
             c.toolName === "search_restaurants" || c.toolName === "get_menu"
         ) && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-slate-500">Filter dishes:</span>
+            <span className="text-[11px] font-semibold text-[#57534E]">
+              Dietary filter:
+            </span>
             {allowedFilters.map((f) => (
               <button
                 key={f}
                 type="button"
                 onClick={() => setDishTypeFilter(f)}
-                className={`rounded-full border px-2 py-0.5 text-[11px] capitalize transition-colors ${
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize transition-colors ${
                   dishTypeFilter === f
-                    ? "border-orange-600 bg-orange-50 text-orange-700 font-semibold"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    ? "border-[#1B4D3E] bg-[#1B4D3E] text-white"
+                    : "border-[#EADFD0] bg-white text-[#57534E] hover:bg-[#FAF6F0]"
                 }`}
               >
                 {f === "nonveg" ? "Non-Veg" : f}
@@ -412,70 +513,91 @@ export function InteractiveToolCards({
         ) {
           const restaurants = res.restaurants as RestaurantResult[];
           return (
-            <div key={inv.toolCallId} className="space-y-2.5">
-              {restaurants.slice(0, 4).map((rest) => (
-                <div
-                  key={rest.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Store className="h-3.5 w-3.5 text-orange-600" />
-                        <span className="text-xs font-bold text-slate-900">
-                          {rest.name}
-                        </span>
+            <div key={inv.toolCallId} className="space-y-3">
+              {restaurants.slice(0, 4).map((rest) => {
+                const restPhoto = getRestaurantImageUrl(rest.cuisine, rest.name);
+                return (
+                  <div
+                    key={rest.id}
+                    className="animate-card-in overflow-hidden rounded-2xl border border-[#EADFD0] bg-[#FFFDF9] shadow-xs"
+                  >
+                    <div className="relative h-28 w-full overflow-hidden bg-[#F5EDE1]">
+                      <img
+                        src={restPhoto}
+                        alt={`${rest.name} — ${rest.cuisine}`}
+                        loading="lazy"
+                        className="h-full w-full object-cover transition-transform duration-500 hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
+                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                         <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold shadow-xs ${
                             rest.is_open
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-rose-100 text-rose-700"
+                              ? "bg-[#1B4D3E] text-white"
+                              : "bg-rose-600 text-white"
                           }`}
                         >
-                          {rest.is_open ? "Open" : "Closed"}
+                          {rest.is_open ? "Open Now" : "Closed"}
+                        </span>
+                        <span className="rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-semibold text-[#1C1917] shadow-xs">
+                          {rest.cuisine}
                         </span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                        <span>{rest.cuisine}</span>
-                        <span>• ★ {rest.rating}</span>
-                        <span>• {"₹".repeat(Math.max(1, rest.price_band || 1))}</span>
-                        <span>• {rest.open_hours}</span>
-                        {typeof rest.road_distance_km === "number" && (
-                          <span className="inline-flex items-center gap-0.5">
-                            • <MapPin className="h-3 w-3" /> {rest.road_distance_km} km road
-                          </span>
-                        )}
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full bg-white/95 px-2 py-0.5 text-[11px] font-bold text-[#1C1917] shadow-xs">
+                        <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                        <span>{rest.rating}</span>
+                      </div>
+                      <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between gap-2 text-white">
+                        <div>
+                          <div className="font-display text-sm font-bold tracking-tight drop-shadow-xs">
+                            {rest.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-white/90">
+                            <span>{"₹".repeat(Math.max(1, rest.price_band || 1))}</span>
+                            <span>• {rest.open_hours}</span>
+                            {typeof rest.road_distance_km === "number" && (
+                              <span className="inline-flex items-center gap-0.5">
+                                • <MapPin className="h-3 w-3" /> ~{rest.road_distance_km} km
+                              </span>
+                            )}
+                            {typeof rest.estimated_eta_minutes === "number" && (
+                              <span>• ~{rest.estimated_eta_minutes}m est.</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onAskGenie(
+                              `Show full menu for ${rest.name} (${rest.id})`
+                            )
+                          }
+                          className="shrink-0 rounded-xl bg-white/95 px-2.5 py-1 text-[11px] font-bold text-[#1C1917] shadow-xs hover:bg-[#E85A1B] hover:text-white transition-colors"
+                        >
+                          Full Menu
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAskGenie(`Show full menu for ${rest.name} (${rest.id})`)
-                      }
-                      className="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      Full Menu
-                    </button>
-                  </div>
 
-                  {rest.matching_dishes && rest.matching_dishes.length > 0 && (
-                    <div className="space-y-1.5">
-                      {rest.matching_dishes
-                        .filter(
-                          (d) =>
-                            isDietCompatible(userDiet, {
-                              vegType: d.veg_type,
-                              jainFriendly: d.jain_friendly,
-                            }) &&
-                            (dishTypeFilter === "all" ||
-                              d.veg_type === dishTypeFilter)
-                        )
-                        .slice(0, 5)
-                        .map((d) => renderDishRow(d, rest))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                    {rest.matching_dishes && rest.matching_dishes.length > 0 && (
+                      <div className="p-3 space-y-2">
+                        {rest.matching_dishes
+                          .filter(
+                            (d) =>
+                              isDietCompatible(userDiet, {
+                                vegType: d.veg_type,
+                                jainFriendly: d.jain_friendly,
+                              }) &&
+                              (dishTypeFilter === "all" ||
+                                d.veg_type === dishTypeFilter)
+                          )
+                          .slice(0, 5)
+                          .map((d) => renderDishRow(d, rest))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           );
         }
@@ -489,41 +611,49 @@ export function InteractiveToolCards({
           const rest = res.restaurant as RestaurantResult;
           const dishes = res.dishes as DishResult[];
           const filteredOut = Number(res.filtered_out_for_safety ?? 0);
+          const restPhoto = getRestaurantImageUrl(rest.cuisine, rest.name);
 
           return (
             <div
               key={inv.toolCallId}
-              className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+              className="animate-card-in overflow-hidden rounded-2xl border border-[#EADFD0] bg-[#FFFDF9] shadow-xs"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <Store className="h-3.5 w-3.5 text-orange-600" />
-                    <span className="text-xs font-bold text-slate-900">
-                      {rest.name}
-                    </span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                        rest.is_open
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-rose-100 text-rose-700"
-                      }`}
-                    >
-                      {rest.is_open ? "Open" : "Closed"}
-                    </span>
+              <div className="relative h-24 w-full overflow-hidden bg-[#F5EDE1]">
+                <img
+                  src={restPhoto}
+                  alt={rest.name}
+                  loading="lazy"
+                  className="h-full w-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+                <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between gap-2 text-white">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <Store className="h-3.5 w-3.5 text-[#FFA074]" />
+                      <span className="font-display text-sm font-bold">
+                        {rest.name}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          rest.is_open ? "bg-[#1B4D3E]" : "bg-rose-600"
+                        }`}
+                      >
+                        {rest.is_open ? "Open" : "Closed"}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-white/90">
+                      {rest.cuisine} • ★ {rest.rating} • {rest.open_hours}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    {rest.cuisine} • ★ {rest.rating} • {rest.open_hours}
-                  </div>
+                  {filteredOut > 0 && (
+                    <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
+                      {filteredOut} blocked by diet/allergens
+                    </span>
+                  )}
                 </div>
-                {filteredOut > 0 && (
-                  <span className="text-[10px] text-slate-500">
-                    {filteredOut} hidden for diet/allergens
-                  </span>
-                )}
               </div>
 
-              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-0.5">
+              <div className="max-h-80 overflow-y-auto p-3 space-y-2">
                 {dishes
                   .filter(
                     (d) =>
@@ -550,27 +680,29 @@ export function InteractiveToolCards({
           return (
             <div
               key={inv.toolCallId}
-              className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2"
+              className="animate-card-in rounded-2xl border border-[#C8DDD4] bg-[#EAF3EF]/50 p-3 space-y-2"
             >
-              <div className="text-xs font-semibold text-amber-900">
-                Safe Alternatives ({alts.length})
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#1B4D3E]">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Safe Alternatives Matching Your Profile ({alts.length})</span>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {alts.map((alt) =>
                   renderDishRow(
                     {
                       id: alt.dish_id,
-                      name: `${alt.name} (${alt.restaurant_name})`,
+                      name: `${alt.name} • ${alt.restaurant_name}`,
                       veg_type: alt.veg_type,
                       jain_friendly: alt.jain_friendly,
                       spice_level: alt.spice_level,
                       allergens: alt.food_safety?.contains_allergens ?? [],
                       price: alt.price,
+                      prep_minutes: alt.prep_minutes,
                       eta_minutes: alt.eta_minutes,
                       rating: alt.rating,
                       food_safety: alt.food_safety,
                     },
-                    { id: alt.restaurant_id, is_open: true }
+                    { id: alt.restaurant_id, is_open: true, cuisine: alt.cuisine }
                   )
                 )}
               </div>
@@ -606,45 +738,65 @@ export function InteractiveToolCards({
           return (
             <div
               key={inv.toolCallId}
-              className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2 text-xs"
+              className="animate-card-in rounded-2xl border border-[#EADFD0] bg-[#FFFDF9] p-4 space-y-3 text-xs shadow-xs"
             >
-              <div className="flex items-center justify-between font-bold text-slate-900">
-                <span>Order Quote • {preview.restaurant?.name}</span>
-                <span>₹{preview.total_amount}</span>
+              <div className="flex items-center justify-between border-b border-[#EADFD0] pb-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EAF3EF] text-[#1B4D3E]">
+                    <Utensils className="h-3.5 w-3.5" />
+                  </span>
+                  <div>
+                    <div className="text-xs font-bold text-[#1C1917]">
+                      Order Preview • {preview.restaurant?.name}
+                    </div>
+                    <div className="text-[10.5px] text-[#1B4D3E] font-medium">
+                      Verified against your diet &amp; allergen guardrails
+                    </div>
+                  </div>
+                </div>
+                <span className="text-sm font-extrabold text-[#1C1917]">
+                  ₹{preview.total_amount}
+                </span>
               </div>
-              <div className="space-y-1 text-[11px] text-slate-700">
+
+              <div className="space-y-1.5 text-[11.5px] text-[#44403C]">
                 {preview.items.map((item) => (
                   <div
                     key={item.dish_id}
                     className="flex items-center justify-between"
                   >
-                    <span>
+                    <span className="font-medium">
                       {item.quantity} × {item.name}
                     </span>
-                    <span>₹{item.line_total}</span>
+                    <span className="font-semibold text-[#1C1917]">
+                      ₹{item.line_total}
+                    </span>
                   </div>
                 ))}
                 {typeof preview.subtotal_amount === "number" && (
-                  <div className="border-t border-orange-200/70 pt-1 text-[10px] text-slate-600 flex flex-wrap gap-2">
+                  <div className="border-t border-dashed border-[#EADFD0] pt-2 text-[11px] text-[#6B635B] flex flex-wrap gap-x-3 gap-y-0.5">
                     <span>Subtotal ₹{preview.subtotal_amount}</span>
                     <span>• Delivery ₹{preview.delivery_fee ?? 0}</span>
-                    <span>• Fee+GST ₹{(preview.platform_fee ?? 0) + (preview.gst_amount ?? 0)}</span>
+                    <span>
+                      • Fee &amp; GST ₹
+                      {(preview.platform_fee ?? 0) + (preview.gst_amount ?? 0)}
+                    </span>
                     {(preview.discount_amount ?? 0) > 0 && (
-                      <span className="text-emerald-700">
+                      <span className="font-semibold text-[#1B4D3E]">
                         • Discount -₹{preview.discount_amount}
                       </span>
                     )}
                   </div>
                 )}
               </div>
-              <div className="text-[11px] text-slate-500">
-                Deliver to: {preview.delivery_address} • ETA ~
-                {preview.eta_minutes} min
+
+              <div className="rounded-xl bg-[#FAF6F0] px-3 py-2 text-[11px] text-[#57534E] border border-[#EADFD0]">
+                <strong className="text-[#1C1917]">Deliver to:</strong>{" "}
+                {preview.delivery_address} • Est. ~{preview.eta_minutes} min
               </div>
 
               {preview.requires_high_value_confirm && (
-                <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900 cursor-pointer">
-                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(highValueChecks[preview.confirmation_id])}
@@ -654,10 +806,11 @@ export function InteractiveToolCards({
                         [preview.confirmation_id]: e.target.checked,
                       }))
                     }
-                    className="mt-0.5"
+                    className="mt-0.5 accent-[#E85A1B]"
                   />
                   <span>
-                    Confirm high-value order above ₹2,000 (₹{preview.total_amount})
+                    Confirm high-value order exceeding ₹2,000 (₹
+                    {preview.total_amount})
                   </span>
                 </label>
               )}
@@ -670,11 +823,11 @@ export function InteractiveToolCards({
                     !highValueChecks[preview.confirmation_id])
                 }
                 onClick={() => handleConfirmPreview(preview)}
-                className="w-full rounded-lg bg-orange-600 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                className="w-full rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] py-2.5 text-xs font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-50 transition-all"
               >
                 {placingId === preview.confirmation_id
                   ? "Placing Order..."
-                  : "Confirm & Place Order"}
+                  : `Confirm & Place Order • ₹${preview.total_amount}`}
               </button>
             </div>
           );

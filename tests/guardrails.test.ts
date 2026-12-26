@@ -26,9 +26,11 @@ import {
 } from "@/lib/auth";
 import { getTimeOfDaySuggestion } from "@/lib/suggestions";
 import { getRegionalLanguageForCity } from "@/lib/languages";
+import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import {
   applyPostToolHook,
   isExplicitOrderConfirmation,
+  isPostPreviewUserApproval,
   sanitizeToolArgs,
 } from "@/lib/genie-langgraph";
 import { assertMcpScope } from "@/lib/mcp-server";
@@ -283,16 +285,63 @@ describe("LangGraph pre and post tool hooks", () => {
     expect(parsedCart._post_hook_notices.length).toBe(2);
   });
 
-  it("validates explicit affirmative order confirmation deterministically", () => {
-    expect(isExplicitOrderConfirmation("Yes, please confirm and place the order")).toBe(true);
-    expect(isExplicitOrderConfirmation("Go ahead, ok")).toBe(true);
+  it("validates explicit post-preview order confirmation and rejects initial or deferred phrases", () => {
+    // 1. Initial request saying "place the order": MUST NOT count as post-preview approval
+    const initialText =
+      "Please place the order once you find a suitable vegetarian dish.";
+    expect(isExplicitOrderConfirmation(initialText)).toBe(false);
+    expect(
+      isPostPreviewUserApproval({
+        messages: [new HumanMessage({ content: initialText, additional_kwargs: { sentAtMs: 1000 } })],
+        latestHumanText: initialText,
+        latestHumanSentAtMs: 1000,
+        previewCreatedAtMs: 2000,
+        previewedThisRun: true,
+      })
+    ).toBe(false);
+
+    // 2. Subsequent reply "Yes, place the order" strictly after preview: MAY proceed
+    const approveText = "Yes, place the order";
+    expect(isExplicitOrderConfirmation(approveText)).toBe(true);
+    expect(
+      isPostPreviewUserApproval({
+        messages: [
+          new HumanMessage({ content: "Find veg biryani", additional_kwargs: { sentAtMs: 1000 } }),
+          new AIMessage("Preview ready: ₹250. Confirm to place?"),
+          new HumanMessage({ content: approveText, additional_kwargs: { sentAtMs: 5000 } }),
+        ],
+        latestHumanText: approveText,
+        latestHumanSentAtMs: 5000,
+        previewCreatedAtMs: 2000,
+        previewedThisRun: false,
+      })
+    ).toBe(true);
+
+    // 3. Subsequent deferral "Okay, not yet": MUST NOT proceed
+    const deferText = "Okay, not yet";
+    expect(isExplicitOrderConfirmation(deferText)).toBe(false);
+    expect(
+      isPostPreviewUserApproval({
+        messages: [
+          new HumanMessage({ content: "Find veg biryani", additional_kwargs: { sentAtMs: 1000 } }),
+          new AIMessage("Preview ready: ₹250. Confirm to place?"),
+          new HumanMessage({ content: deferText, additional_kwargs: { sentAtMs: 5000 } }),
+        ],
+        latestHumanText: deferText,
+        latestHumanSentAtMs: 5000,
+        previewCreatedAtMs: 2000,
+        previewedThisRun: false,
+      })
+    ).toBe(false);
+
     expect(isExplicitOrderConfirmation("Haan order kar do")).toBe(true);
     expect(isExplicitOrderConfirmation("No, wait, change the dish")).toBe(false);
     expect(isExplicitOrderConfirmation("Cancel my order")).toBe(false);
-    expect(isExplicitOrderConfirmation("Show me spicy biryani instead")).toBe(false);
   });
 
-  it("enforces read vs write scopes on MCP bearer tokens", () => {
+  it("enforces read vs write scopes on MCP bearer tokens and fails closed on missing scopes", () => {
+    expect(() => assertMcpScope(undefined, "mcp:read")).toThrow(/mcp:read/);
+    expect(() => assertMcpScope([], "mcp:read")).toThrow(/mcp:read/);
     expect(() => assertMcpScope(["mcp:read"], "mcp:read")).not.toThrow();
     expect(() => assertMcpScope(["mcp:read"], "mcp:write")).toThrow(
       /mcp:write/

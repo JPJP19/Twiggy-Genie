@@ -160,9 +160,8 @@ export async function GET(
       isHost,
     },
     compatibility: {
-      host_diet: hostRow?.diet ?? "veg",
-      combined_allergens: combinedAllergens,
       compatible_dish_count: compatibleMenuCount,
+      dietary_privacy_protected: true,
     },
     selected_restaurant: selectedRestaurant
       ? {
@@ -188,10 +187,20 @@ export async function GET(
       jain_friendly: d.jainFriendly,
       spice_level: d.spiceLevel,
       allergens: d.allergens,
+      may_contain_allergens: d.mayContainAllergens,
+      shared_equipment: d.sharedEquipment,
       price: d.price,
       rating: d.rating,
     })),
-    items,
+    items: items.map((i) => ({
+      id: i.id,
+      contributor_name: i.contributor_name,
+      dish_id: i.dish_id,
+      dish_name: i.dish_name,
+      unit_price: i.unit_price,
+      veg_type: i.veg_type,
+      quantity: i.quantity,
+    })),
     participant_splits: participantSplits,
     ...fees,
   });

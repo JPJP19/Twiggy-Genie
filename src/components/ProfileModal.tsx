@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { X } from "lucide-react";
+import { ShieldCheck, X } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 
 const CITIES = [
@@ -77,25 +77,35 @@ export function ProfileModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h2 className="text-base font-bold text-slate-900">
-            Profile Settings
-          </h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/45 p-4 backdrop-blur-xs">
+      <div className="animate-card-in w-full max-w-lg rounded-3xl border border-[#EADFD0] bg-[#FFFDF9] p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-[#EADFD0] pb-3.5">
+          <div className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#EAF3EF] text-[#1B4D3E]">
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="font-display text-base font-bold text-[#1C1917]">
+                Dietary &amp; Delivery Profile
+              </h2>
+              <p className="text-[11px] text-[#8A8178]">
+                Enforced automatically across chat, menus, and checkout
+              </p>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-xl p-1.5 text-[#8A8178] hover:bg-[#FAF6F0] hover:text-[#1C1917] transition-colors"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="mt-4 space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+        <form onSubmit={handleSave} className="mt-4 space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-semibold text-[#44403C]">
                 Name
               </label>
               <input
@@ -103,11 +113,11 @@ export function ProfileModal({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-semibold text-[#44403C]">
                 Default Budget (₹)
               </label>
               <input
@@ -115,20 +125,20 @@ export function ProfileModal({
                 min={100}
                 value={budget}
                 onChange={(e) => setBudget(Number(e.target.value))}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-semibold text-[#44403C]">
                 City
               </label>
               <select
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
               >
                 {CITIES.map((c) => (
                   <option key={c} value={c}>
@@ -138,13 +148,13 @@ export function ProfileModal({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">
-                Diet
+              <label className="block text-xs font-semibold text-[#44403C]">
+                Diet Preference
               </label>
               <select
                 value={diet}
                 onChange={(e) => setDiet(e.target.value as SafeUser["diet"])}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
               >
                 <option value="veg">Veg</option>
                 <option value="jain">Jain</option>
@@ -155,7 +165,7 @@ export function ProfileModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-semibold text-[#44403C]">
               Delivery Address
             </label>
             <input
@@ -163,12 +173,12 @@ export function ProfileModal({
               required
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-semibold text-[#44403C]">
               Blocked Allergens
             </label>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -179,10 +189,10 @@ export function ProfileModal({
                     key={item}
                     type="button"
                     onClick={() => toggleAllergen(item)}
-                    className={`rounded-full border px-2.5 py-0.5 text-xs capitalize ${
+                    className={`rounded-full border px-3 py-1 text-xs font-semibold capitalize transition-colors ${
                       active
-                        ? "border-orange-600 bg-orange-50 text-orange-700 font-medium"
-                        : "border-slate-200 text-slate-600"
+                        ? "border-[#E85A1B] bg-[#FFF2EB] text-[#C9460E]"
+                        : "border-[#EADFD0] bg-white text-[#57534E] hover:bg-[#FAF6F0]"
                     }`}
                   >
                     {item.replace("_", " ")}
@@ -193,23 +203,23 @@ export function ProfileModal({
           </div>
 
           {error && (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
               {error}
             </p>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2.5 border-t border-[#EADFD0] pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+              className="rounded-xl border border-[#DFD2C0] bg-white px-4 py-2 text-xs font-semibold text-[#44403C] hover:bg-[#FAF6F0] transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-orange-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+              className="rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] px-5 py-2 text-xs font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-50 transition-all"
             >
               {saving ? "Saving..." : "Save Profile"}
             </button>

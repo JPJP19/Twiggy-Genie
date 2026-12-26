@@ -138,6 +138,7 @@ export async function POST(req: Request) {
     authoritativeHistory = stored.map((m) => ({
       role: m.role,
       content: m.content,
+      createdAtMs: m.createdAt.getTime(),
       toolInvocations:
         (m.toolInvocations as ChatHistoryMessage["toolInvocations"]) ?? [],
     }));
@@ -168,6 +169,7 @@ export async function POST(req: Request) {
   }
 
   const userMsgId = lastUserMsg.id || `msg_${crypto.randomUUID()}`;
+  const userSentAt = new Date();
   await db
     .insert(chatMessages)
     .values({
@@ -176,12 +178,13 @@ export async function POST(req: Request) {
       role: "user",
       content: lastUserMsg.content,
       toolInvocations: [],
+      createdAt: userSentAt,
     })
     .onConflictDoNothing();
 
   const effectiveMessages: ChatHistoryMessage[] = [
     ...authoritativeHistory,
-    { role: "user", content: lastUserMsg.content },
+    { role: "user", content: lastUserMsg.content, createdAtMs: userSentAt.getTime() },
   ];
 
   const [cart, memory] = await Promise.all([

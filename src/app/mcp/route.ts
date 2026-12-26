@@ -5,6 +5,10 @@ import { createTwiggyMcpServer } from "@/lib/mcp-server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const DEFAULT_TRUSTED_ORIGINS = new Set([
+  "https://twiggy-genie-eta-seven.vercel.app",
+]);
+
 function isAllowedOrigin(origin: string, reqHost: string | null): boolean {
   try {
     const parsed = new URL(origin);
@@ -15,7 +19,7 @@ function isAllowedOrigin(origin: string, reqHost: string | null): boolean {
     ) {
       return true;
     }
-    if (parsed.hostname.endsWith(".vercel.app")) {
+    if (DEFAULT_TRUSTED_ORIGINS.has(parsed.origin)) {
       return true;
     }
     const extra = (process.env.ALLOWED_ORIGINS || "")

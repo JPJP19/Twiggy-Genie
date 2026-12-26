@@ -15,7 +15,10 @@ import {
   Check,
   RotateCcw,
   Share2,
+  ExternalLink,
+  Navigation,
 } from "lucide-react";
+import { getDishImageUrl } from "@/lib/food-images";
 import { LiveOrderCard } from "./LiveOrderCard";
 
 export interface CartData {
@@ -99,6 +102,7 @@ export function CartSidebar({
     >
   >({});
   const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
+  const [trackedHistoryId, setTrackedHistoryId] = useState<string | null>(null);
 
   const summarizeShares = (
     shares: { name: string; amount: number; paid: boolean }[]
@@ -474,23 +478,27 @@ export function CartSidebar({
   );
 
   return (
-    <aside className="flex h-full flex-col border-l border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+    <aside className="flex h-full flex-col border-l border-[#EADFD0] bg-[#FFFDF9]">
+      <div className="flex items-center justify-between border-b border-[#EADFD0] px-4 py-3">
         <div className="flex items-center gap-2">
-          <ShoppingBag className="h-4 w-4 text-orange-600" />
-          <h2 className="text-sm font-semibold text-slate-900">Live Cart</h2>
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF2EB] text-[#E85A1B]">
+            <ShoppingBag className="h-4 w-4" />
+          </span>
+          <h2 className="font-display text-sm font-bold text-[#1C1917]">
+            Live Cart
+          </h2>
           {cart.item_count > 0 && (
-            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
+            <span className="rounded-full bg-[#1B4D3E] px-2 py-0.5 text-[11px] font-bold text-white">
               {cart.item_count}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={onRefresh}
             title="Refresh cart and orders"
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-[#8A8178] hover:bg-[#FAF6F0] hover:text-[#1C1917] transition-colors"
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -500,7 +508,7 @@ export function CartSidebar({
               disabled={busy}
               onClick={clearAll}
               title="Clear cart"
-              className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+              className="rounded-lg p-1.5 text-[#8A8178] hover:bg-rose-50 hover:text-rose-600 transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -510,76 +518,97 @@ export function CartSidebar({
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {cart.items.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
-            <ShoppingBag className="mx-auto h-7 w-7 text-slate-300" />
-            <p className="mt-2 text-xs font-medium text-slate-600">
+          <div className="rounded-2xl border border-dashed border-[#DFD2C0] bg-[#FAF6F0]/70 p-6 text-center">
+            <ShoppingBag className="mx-auto h-7 w-7 text-[#C7B59E]" />
+            <p className="mt-2 text-xs font-bold text-[#44403C]">
               Your cart is empty
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">
-              Ask Genie to search dishes or add items here.
+            <p className="mt-1 text-[11px] text-[#8A8178]">
+              Pick dishes from Genie&apos;s cards or upload a food photo to get
+              started.
             </p>
           </div>
         ) : (
           <div className="space-y-3">
             {cart.restaurant && (
-              <div className="rounded-lg bg-slate-50 px-3 py-2 border border-slate-200/80">
-                <div className="text-xs font-semibold text-slate-900">
+              <div className="rounded-xl border border-[#EADFD0] bg-[#FAF6F0] px-3 py-2.5">
+                <div className="text-xs font-bold text-[#1C1917]">
                   {cart.restaurant.name}
                 </div>
-                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
+                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#57534E]">
                   <span>{cart.restaurant.city}</span>
                   <span>•</span>
-                  <span className="flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#1B4D3E]">
                     <Clock className="h-3 w-3" />
-                    ETA {cart.eta_minutes} min
+                    Est. ~{cart.eta_minutes} min
                   </span>
                 </div>
               </div>
             )}
 
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+            <div className="divide-y divide-[#F0E7DA] rounded-2xl border border-[#EADFD0] bg-white overflow-hidden">
               {cart.items.map((item) => (
                 <div
                   key={item.dish_id}
-                  className="flex items-center justify-between gap-2 p-2.5"
+                  className="flex items-center justify-between gap-2.5 p-2.5"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`inline-block h-2.5 w-2.5 shrink-0 rounded-xs border ${
-                          item.veg_type === "veg"
-                            ? "border-emerald-600 bg-emerald-500"
-                            : item.veg_type === "egg"
-                              ? "border-amber-600 bg-amber-500"
-                              : "border-rose-600 bg-rose-500"
-                        }`}
-                      />
-                      <span className="truncate text-xs font-medium text-slate-900">
-                        {item.name}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">
-                      ₹{item.unit_price} × {item.quantity} = ₹{item.line_total}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <img
+                      src={getDishImageUrl(item.name)}
+                      alt={item.name}
+                      className="h-11 w-11 shrink-0 rounded-xl object-cover border border-[#EADFD0] bg-[#F5EDE1]"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-[2px] border bg-white ${
+                            item.veg_type === "veg"
+                              ? "border-[#1B4D3E]"
+                              : item.veg_type === "egg"
+                                ? "border-amber-600"
+                                : "border-rose-600"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              item.veg_type === "veg"
+                                ? "bg-[#1B4D3E]"
+                                : item.veg_type === "egg"
+                                  ? "bg-amber-500"
+                                  : "bg-rose-600"
+                            }`}
+                          />
+                        </span>
+                        <span className="truncate text-xs font-semibold text-[#1C1917]">
+                          {item.name}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#57534E]">
+                        ₹{item.unit_price} × {item.quantity} ={" "}
+                        <strong className="text-[#1C1917]">
+                          ₹{item.line_total}
+                        </strong>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1 py-0.5">
+                  <div className="flex items-center gap-1 rounded-xl border border-[#C8DDD4] bg-[#EAF3EF]/70 px-1 py-0.5">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => updateQty(item.dish_id, item.quantity - 1)}
-                      className="rounded p-1 text-slate-600 hover:bg-white"
+                      className="rounded-lg p-1 text-[#1B4D3E] hover:bg-white transition-colors"
                     >
                       <Minus className="h-3 w-3" />
                     </button>
-                    <span className="w-5 text-center text-xs font-semibold text-slate-800">
+                    <span className="w-5 text-center text-xs font-bold text-[#1B4D3E]">
                       {item.quantity}
                     </span>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => updateQty(item.dish_id, item.quantity + 1)}
-                      className="rounded p-1 text-slate-600 hover:bg-white"
+                      className="rounded-lg p-1 text-[#1B4D3E] hover:bg-white transition-colors"
                     >
                       <Plus className="h-3 w-3" />
                     </button>
@@ -589,37 +618,44 @@ export function CartSidebar({
             </div>
 
             {cart.over_budget && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+              <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                 <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
-                  Cart total (₹{cart.total_amount}) is above your default budget
-                  (₹{cart.user_budget}).
+                  Cart total (₹{cart.total_amount}) exceeds your ₹
+                  {cart.user_budget} budget target.
                 </span>
               </div>
             )}
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="space-y-1 text-[11px] text-slate-600">
+            {/* Bill Receipt Card */}
+            <div className="rounded-2xl border border-[#EADFD0] bg-[#FAF6F0] p-3.5 space-y-2.5">
+              <div className="space-y-1 text-[11.5px] text-[#57534E]">
                 <div className="flex justify-between">
                   <span>Item subtotal</span>
-                  <span>₹{cart.subtotal_amount}</span>
+                  <span className="font-medium text-[#1C1917]">
+                    ₹{cart.subtotal_amount}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span>Delivery fee</span>
-                  <span>{cart.delivery_fee === 0 ? "Free" : `₹${cart.delivery_fee}`}</span>
+                  <span className="font-medium text-[#1B4D3E]">
+                    {cart.delivery_fee === 0 ? "Free" : `₹${cart.delivery_fee}`}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span>Platform fee + GST (5%)</span>
-                  <span>₹{cart.platform_fee + cart.gst_amount}</span>
+                  <span className="font-medium text-[#1C1917]">
+                    ₹{cart.platform_fee + cart.gst_amount}
+                  </span>
                 </div>
                 {cart.discount_amount > 0 && (
-                  <div className="flex justify-between text-emerald-700 font-medium">
+                  <div className="flex justify-between font-semibold text-[#1B4D3E]">
                     <span>Twiggy saver discount</span>
                     <span>-₹{cart.discount_amount}</span>
                   </div>
                 )}
               </div>
-              <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+              <div className="flex items-center justify-between border-t border-dashed border-[#DFD2C0] pt-2.5 text-sm font-extrabold text-[#1C1917]">
                 <span>Total Payable</span>
                 <span>₹{cart.total_amount}</span>
               </div>
@@ -629,24 +665,24 @@ export function CartSidebar({
                   type="button"
                   disabled={busy}
                   onClick={handlePreview}
-                  className="w-full rounded-lg bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  className="w-full rounded-xl bg-[#1B4D3E] py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#153D31] disabled:opacity-50 transition-colors"
                 >
-                  Preview Order
+                  Preview Order &amp; Verify Safety
                 </button>
               ) : (
-                <div className="space-y-2 border-t border-slate-200 pt-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                <div className="space-y-2.5 border-t border-[#EADFD0] pt-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4D3E]">
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>Order summary verified — ready to place</span>
                   </div>
 
                   {cart.requires_high_value_confirm && (
-                    <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900 cursor-pointer">
+                    <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={highValueAck}
                         onChange={(e) => setHighValueAck(e.target.checked)}
-                        className="mt-0.5"
+                        className="mt-0.5 accent-[#E85A1B]"
                       />
                       <span>
                         Confirm high-value order above ₹2,000 (₹
@@ -662,9 +698,9 @@ export function CartSidebar({
                       (cart.requires_high_value_confirm && !highValueAck)
                     }
                     onClick={handlePlaceOrder}
-                    className="w-full rounded-lg bg-orange-600 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                    className="w-full rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] py-2.5 text-xs font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-50 transition-all"
                   >
-                    Confirm & Place Order
+                    Confirm &amp; Place Order • ₹{cart.total_amount}
                   </button>
                 </div>
               )}
@@ -673,15 +709,16 @@ export function CartSidebar({
         )}
 
         {notice && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-700">
             {notice}
           </div>
         )}
 
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+        {/* Group Order Panel */}
+        <div className="rounded-2xl border border-[#C8DDD4] bg-[#EAF3EF]/55 p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-              <Users className="h-3.5 w-3.5 text-orange-600" />
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#1B4D3E]">
+              <Users className="h-3.5 w-3.5" />
               <span>Group Order</span>
             </div>
             {!groupSharePath && (
@@ -689,22 +726,23 @@ export function CartSidebar({
                 type="button"
                 disabled={busy}
                 onClick={startGroupOrder}
-                className="rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 hover:bg-slate-100"
+                className="rounded-xl border border-[#C8DDD4] bg-white px-3 py-1 text-[11px] font-bold text-[#1B4D3E] hover:bg-[#1B4D3E] hover:text-white transition-colors"
               >
-                Create Link
+                Create Invite
               </button>
             )}
           </div>
           {groupSharePath ? (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C8DDD4] bg-white px-3 py-2">
                 <a
                   href={groupSharePath}
                   target="_blank"
                   rel="noreferrer"
-                  className="truncate font-mono text-[11px] text-orange-600 hover:underline"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C9460E] hover:underline"
                 >
-                  {groupSharePath}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Group Bag
                 </a>
                 <button
                   type="button"
@@ -714,12 +752,18 @@ export function CartSidebar({
                     setCopiedGroup(true);
                     setTimeout(() => setCopiedGroup(false), 2000);
                   }}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#FAF6F0] px-2.5 py-1 text-[11px] font-semibold text-[#1C1917] border border-[#EADFD0]"
                 >
                   {copiedGroup ? (
-                    <Check className="h-3 w-3 text-emerald-600" />
+                    <>
+                      <Check className="h-3 w-3 text-[#1B4D3E]" />
+                      Copied
+                    </>
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copy Invite
+                    </>
                   )}
                 </button>
               </div>
@@ -727,22 +771,23 @@ export function CartSidebar({
                 type="button"
                 disabled={busy}
                 onClick={pullGroupOrder}
-                className="w-full rounded-lg bg-slate-900 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+                className="w-full rounded-xl bg-[#1B4D3E] py-2 text-[11px] font-bold text-white hover:bg-[#153D31] transition-colors"
               >
                 Pull Friends&apos; Items Into Cart
               </button>
             </div>
           ) : (
-            <p className="text-[11px] text-slate-500">
-              Share a link so friends can add dishes to one bag.
+            <p className="text-[11px] text-[#44403C]">
+              Invite friends to add safe dishes to one shared bag.
             </p>
           )}
         </div>
 
+        {/* Active Orders */}
         {activeOrders.length > 0 && (
-          <div className="border-t border-slate-200 pt-4 space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-orange-600">
-              Active Order Tracking
+          <div className="border-t border-[#EADFD0] pt-4 space-y-2.5">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#C9460E]">
+              Live Order Tracking
             </h3>
             {activeOrders.map((order) => (
               <div key={order.order_id} className="space-y-1.5">
@@ -758,7 +803,7 @@ export function CartSidebar({
                   type="button"
                   disabled={busy}
                   onClick={() => handleCancelOrder(order.order_id)}
-                  className="text-[11px] font-medium text-rose-600 hover:underline pl-1"
+                  className="text-[11px] font-semibold text-rose-600 hover:underline pl-1"
                 >
                   Cancel {order.order_id}
                 </button>
@@ -767,68 +812,84 @@ export function CartSidebar({
           </div>
         )}
 
-        <div className="border-t border-slate-200 pt-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        {/* Order History */}
+        <div className="border-t border-[#EADFD0] pt-4">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#8A8178]">
             Order History
           </h3>
           {orders.length === 0 ? (
-            <p className="mt-2 text-xs text-slate-400">No orders placed yet.</p>
+            <p className="mt-2 text-xs text-[#8A8178]">
+              No past orders placed yet.
+            </p>
           ) : (
-            <div className="mt-2.5 space-y-2">
+            <div className="mt-2.5 space-y-2.5">
               {orders.map((order) => {
                 const canCancel =
                   order.status !== "DELIVERED" && order.status !== "CANCELLED";
+                const existingSplit = splitLinksByOrder[order.order_id];
+                const showTrack = trackedHistoryId === order.order_id;
+
                 return (
                   <div
                     key={order.order_id}
-                    className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1.5"
+                    className="rounded-2xl border border-[#EADFD0] bg-white p-3 space-y-2 shadow-2xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-mono text-[11px] font-bold text-[#1C1917]">
                         {order.order_id}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
                           order.status === "CANCELLED"
-                            ? "bg-rose-100 text-rose-700"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
                             : order.status === "DELIVERED"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-orange-100 text-orange-700"
+                              ? "bg-[#EAF3EF] text-[#1B4D3E] border-[#C8DDD4]"
+                              : "bg-[#FFF2EB] text-[#C9460E] border-[#F3C8B2]"
                         }`}
                       >
                         {order.status.replace(/_/g, " ")}
                       </span>
                     </div>
-                    <div className="text-[11px] font-medium text-slate-700">
+                    <div className="text-xs font-bold text-[#1C1917]">
                       {order.restaurant_name} • ₹{order.total_amount}
                     </div>
                     {order.items.length > 0 && (
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-[#57534E]">
                         {order.items
                           .map((i) => `${i.quantity}× ${i.name}`)
                           .join(", ")}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => handleReorder(order.order_id)}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-600 hover:underline"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#C9460E] hover:underline"
                       >
                         <RotateCcw className="h-3 w-3" />
                         Reorder
                       </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTrackedHistoryId(showTrack ? null : order.order_id)
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B4D3E] hover:underline"
+                      >
+                        <Navigation className="h-3 w-3" />
+                        {showTrack ? "Hide Tracker" : "Track"}
+                      </button>
                       {order.status !== "CANCELLED" &&
-                        (splitLinksByOrder[order.order_id] ? (
+                        (existingSplit ? (
                           <>
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B4D3E]">
                               <CheckCircle2 className="h-3 w-3" />
-                              {`Pay Link (${splitLinksByOrder[order.order_id].paidFriends}/${splitLinksByOrder[order.order_id].totalFriends} paid)`}
+                              {`Split (${existingSplit.paidFriends}/${existingSplit.totalFriends} paid)`}
                             </span>
-                            {splitLinksByOrder[order.order_id].hostAmount > 0 &&
-                              splitLinksByOrder[order.order_id].totalFriends <
-                                15 && (
+                            {existingSplit.hostAmount > 0 &&
+                              existingSplit.totalFriends < 15 && (
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -839,7 +900,7 @@ export function CartSidebar({
                                         : order.order_id
                                     )
                                   }
-                                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-orange-600 hover:underline"
+                                  className="inline-flex items-center gap-0.5 text-[11px] font-bold text-[#C9460E] hover:underline"
                                 >
                                   <Plus className="h-3 w-3" />
                                   Add Friend
@@ -858,7 +919,7 @@ export function CartSidebar({
                               );
                               setSplitFriends([{ name: "", amount: "" }]);
                             }}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:underline"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#44403C] hover:text-[#C9460E]"
                           >
                             <Share2 className="h-3 w-3" />
                             Send Pay Link
@@ -869,178 +930,196 @@ export function CartSidebar({
                           type="button"
                           disabled={busy}
                           onClick={() => handleCancelOrder(order.order_id)}
-                          className="text-[11px] font-medium text-rose-600 hover:underline"
+                          className="text-[11px] font-semibold text-rose-600 hover:underline"
                         >
-                          Cancel order
+                          Cancel
                         </button>
                       )}
                     </div>
 
-                    {splitOrderId === order.order_id &&
-                      !splitLinksByOrder[order.order_id] && (
-                        <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                          <div className="space-y-1.5">
-                            {splitFriends.map((friend, idx) => (
-                              <div key={idx} className="flex items-center gap-1">
-                                <input
-                                  type="text"
-                                  value={friend.name}
-                                  onChange={(e) => {
-                                    const next = [...splitFriends];
-                                    next[idx] = {
-                                      ...next[idx],
-                                      name: e.target.value,
-                                    };
-                                    setSplitFriends(next);
-                                  }}
-                                  placeholder={
-                                    idx === 0
-                                      ? "Friend name (or Tom, Riya)"
-                                      : `Friend ${idx + 1} name`
+                    {showTrack && (
+                      <LiveOrderCard
+                        orderId={order.order_id}
+                        initialStatus={order.status}
+                        restaurantName={order.restaurant_name}
+                        totalAmount={order.total_amount}
+                        etaMinutes={order.eta_minutes}
+                        onStatusChange={onRefresh}
+                      />
+                    )}
+
+                    {splitOrderId === order.order_id && !existingSplit && (
+                      <div className="mt-2 space-y-2 rounded-xl border border-[#EADFD0] bg-[#FAF6F0] p-2.5">
+                        <div className="space-y-1.5">
+                          {splitFriends.map((friend, idx) => (
+                            <div key={idx} className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={friend.name}
+                                onChange={(e) => {
+                                  const next = [...splitFriends];
+                                  next[idx] = {
+                                    ...next[idx],
+                                    name: e.target.value,
+                                  };
+                                  setSplitFriends(next);
+                                }}
+                                placeholder={
+                                  idx === 0
+                                    ? "Friend name (or Tom, Riya)"
+                                    : `Friend ${idx + 1} name`
+                                }
+                                className="min-w-0 flex-1 rounded-lg border border-[#DFD2C0] bg-white px-2.5 py-1 text-[11px] focus:border-[#E85A1B] focus:outline-none"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                value={friend.amount}
+                                onChange={(e) => {
+                                  const next = [...splitFriends];
+                                  next[idx] = {
+                                    ...next[idx],
+                                    amount: e.target.value,
+                                  };
+                                  setSplitFriends(next);
+                                }}
+                                placeholder="₹ auto"
+                                className="w-16 rounded-lg border border-[#DFD2C0] bg-white px-2 py-1 text-[11px] focus:border-[#E85A1B] focus:outline-none"
+                              />
+                              {splitFriends.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSplitFriends(
+                                      splitFriends.filter((_, i) => i !== idx)
+                                    )
                                   }
-                                  className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
-                                />
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={friend.amount}
-                                  onChange={(e) => {
-                                    const next = [...splitFriends];
-                                    next[idx] = {
-                                      ...next[idx],
-                                      amount: e.target.value,
-                                    };
-                                    setSplitFriends(next);
-                                  }}
-                                  placeholder="₹ auto"
-                                  className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
-                                />
-                                {splitFriends.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSplitFriends(
-                                        splitFriends.filter((_, i) => i !== idx)
-                                      )
-                                    }
-                                    className="px-1 text-xs text-slate-400 hover:text-rose-600"
-                                    title="Remove friend"
-                                  >
-                                    ×
-                                  </button>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] text-slate-500">
-                            <button
-                              type="button"
-                              disabled={splitFriends.length >= 15}
-                              onClick={() =>
-                                setSplitFriends([
-                                  ...splitFriends,
-                                  { name: "", amount: "" },
-                                ])
-                              }
-                              className="inline-flex items-center gap-0.5 font-semibold text-orange-600 hover:underline disabled:opacity-40"
-                            >
-                              <Plus className="h-3 w-3" />
-                              Add another friend
-                            </button>
-                            <span>
-                              {splitFriends.some((f) => Number(f.amount) > 0)
-                                ? `Your share: ₹${Math.max(
-                                    0,
-                                    order.total_amount -
-                                      splitFriends.reduce(
-                                        (s, f) =>
-                                          s + (Math.round(Number(f.amount)) || 0),
-                                        0
-                                      )
-                                  )}`
-                                : `Equal across ${
-                                    Math.max(
-                                      1,
-                                      splitFriends
-                                        .flatMap((f) => f.name.split(","))
-                                        .map((n) => n.trim())
-                                        .filter(Boolean).length
-                                    ) + 1
-                                  } people`}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => createSplitPayLink(order.order_id)}
-                            className="w-full rounded bg-slate-900 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                          >
-                            Create Single Split Link
-                          </button>
+                                  className="px-1 text-xs text-[#8A8178] hover:text-rose-600"
+                                  title="Remove friend"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                          ))}
                         </div>
-                      )}
-
-                    {addFriendOrderId === order.order_id &&
-                      splitLinksByOrder[order.order_id] && (
-                        <div className="mt-2 space-y-1.5 rounded-lg border border-orange-200 bg-orange-50/60 p-2">
-                          <div className="text-[10px] text-slate-600">
-                            Add onto this same link (allocated from your ₹
-                            {splitLinksByOrder[order.order_id].hostAmount} share).
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="text"
-                              value={addFriendName}
-                              onChange={(e) => setAddFriendName(e.target.value)}
-                              placeholder="Friend name (or comma-separated)"
-                              className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
-                            />
-                            <input
-                              type="number"
-                              min={1}
-                              max={splitLinksByOrder[order.order_id].hostAmount}
-                              value={addFriendAmount}
-                              onChange={(e) =>
-                                setAddFriendAmount(e.target.value)
-                              }
-                              placeholder="₹ auto"
-                              className="w-16 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px]"
-                            />
-                          </div>
+                        <div className="flex items-center justify-between text-[10px] text-[#57534E]">
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={splitFriends.length >= 15}
                             onClick={() =>
-                              addFriendToExistingSplit(order.order_id)
+                              setSplitFriends([
+                                ...splitFriends,
+                                { name: "", amount: "" },
+                              ])
                             }
-                            className="w-full rounded bg-orange-600 py-1 text-[11px] font-semibold text-white hover:bg-orange-700"
+                            className="inline-flex items-center gap-0.5 font-bold text-[#C9460E] hover:underline disabled:opacity-40"
                           >
-                            Add to Existing Link
+                            <Plus className="h-3 w-3" />
+                            Add friend
                           </button>
+                          <span>
+                            {splitFriends.some((f) => Number(f.amount) > 0)
+                              ? `Your share: ₹${Math.max(
+                                  0,
+                                  order.total_amount -
+                                    splitFriends.reduce(
+                                      (s, f) =>
+                                        s + (Math.round(Number(f.amount)) || 0),
+                                      0
+                                    )
+                                )}`
+                              : `Equal across ${
+                                  Math.max(
+                                    1,
+                                    splitFriends
+                                      .flatMap((f) => f.name.split(","))
+                                      .map((n) => n.trim())
+                                      .filter(Boolean).length
+                                  ) + 1
+                                } people`}
+                          </span>
                         </div>
-                      )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => createSplitPayLink(order.order_id)}
+                          className="w-full rounded-xl bg-[#1B4D3E] py-1.5 text-[11px] font-bold text-white hover:bg-[#153D31] transition-colors"
+                        >
+                          Create Single Split Link
+                        </button>
+                      </div>
+                    )}
 
-                    {splitLinksByOrder[order.order_id] && (
-                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1">
+                    {addFriendOrderId === order.order_id && existingSplit && (
+                      <div className="mt-2 space-y-1.5 rounded-xl border border-[#F3C8B2] bg-[#FFF2EB]/60 p-2.5">
+                        <div className="text-[10px] text-[#57534E]">
+                          Add onto the existing link (from your ₹
+                          {existingSplit.hostAmount} share).
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={addFriendName}
+                            onChange={(e) => setAddFriendName(e.target.value)}
+                            placeholder="Friend name (or comma-separated)"
+                            className="min-w-0 flex-1 rounded-lg border border-[#DFD2C0] bg-white px-2.5 py-1 text-[11px]"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            max={existingSplit.hostAmount}
+                            value={addFriendAmount}
+                            onChange={(e) => setAddFriendAmount(e.target.value)}
+                            placeholder="₹ auto"
+                            className="w-16 rounded-lg border border-[#DFD2C0] bg-white px-2 py-1 text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            addFriendToExistingSplit(order.order_id)
+                          }
+                          className="w-full rounded-xl bg-[#E85A1B] py-1.5 text-[11px] font-bold text-white hover:bg-[#C9460E]"
+                        >
+                          Add to Existing Link
+                        </button>
+                      </div>
+                    )}
+
+                    {existingSplit && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[#C8DDD4] bg-[#EAF3EF] px-2.5 py-1.5">
                         <a
-                          href={splitLinksByOrder[order.order_id].sharePath}
+                          href={existingSplit.sharePath}
                           target="_blank"
                           rel="noreferrer"
-                          className="truncate font-mono text-[10px] text-emerald-800 hover:underline"
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1B4D3E] hover:underline"
                         >
-                          {splitLinksByOrder[order.order_id].sharePath}
+                          <ExternalLink className="h-3 w-3" />
+                          Open Split Pay Page
                         </a>
                         <button
                           type="button"
                           onClick={() => {
-                            const full = `${window.location.origin}${splitLinksByOrder[order.order_id].sharePath}`;
+                            const full = `${window.location.origin}${existingSplit.sharePath}`;
                             navigator.clipboard.writeText(full);
                             setCopiedSplitId(order.order_id);
                             setTimeout(() => setCopiedSplitId(null), 2000);
                           }}
-                          className="shrink-0 text-[10px] font-semibold text-emerald-700"
+                          className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 text-[10.5px] font-bold text-[#1B4D3E] border border-[#C8DDD4]"
                         >
-                          {copiedSplitId === order.order_id ? "Copied" : "Copy"}
+                          {copiedSplitId === order.order_id ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy Link
+                            </>
+                          )}
                         </button>
                       </div>
                     )}

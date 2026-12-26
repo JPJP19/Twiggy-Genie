@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { UtensilsCrossed } from "lucide-react";
+import { MapPin, ShieldCheck, Sparkles, Utensils } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
+import { TwiggyLogo } from "./TwiggyLogo";
 
 const CITIES = [
   "Bengaluru",
@@ -21,6 +22,29 @@ const ALLERGENS = [
   "egg",
   "tree_nut",
   "shellfish",
+];
+
+const SHOWCASE_CARDS = [
+  {
+    src: "/images/food/biryani.jpg",
+    title: "Hyderabadi Dum Biryani",
+    tag: "Biryani • Aromatic",
+  },
+  {
+    src: "/images/food/dosa.jpg",
+    title: "Crispy Masala Dosa",
+    tag: "South Indian • Veg",
+  },
+  {
+    src: "/images/food/paneer.jpg",
+    title: "Paneer Makhani",
+    tag: "North Indian • Jain Options",
+  },
+  {
+    src: "/images/food/seafood.jpg",
+    title: "Coastal Prawn Curry",
+    tag: "Seafood • Fresh",
+  },
 ];
 
 export function AuthPanel({
@@ -111,215 +135,279 @@ export function AuthPanel({
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-orange-50 via-white to-slate-100 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600 text-white">
-            <UtensilsCrossed className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">Twiggy Genie</h1>
-            <p className="text-xs text-slate-500">
-              Safe food ordering across 6 Indian cities
+    <div className="min-h-screen bg-[#FAF6F0] px-4 py-8 sm:px-6 flex items-center justify-center">
+      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-6 lg:grid-cols-12 items-center">
+        {/* Left Culinary Showcase */}
+        <div className="hidden lg:flex lg:col-span-6 flex-col justify-between space-y-6 pr-4">
+          <div className="space-y-4">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#C8DDD4] bg-[#EAF3EF] px-3 py-1 text-xs font-bold text-[#1B4D3E]">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Dietary &amp; Allergen Guardrails Built Into Every Bite
+            </div>
+
+            <h1 className="font-display text-4xl font-bold tracking-tight text-[#1C1917] leading-tight">
+              Curated food ordering across India&apos;s favorite cities.
+            </h1>
+            <p className="text-sm leading-relaxed text-[#57534E]">
+              Discover 120 curated kitchens and 3,000 dishes across Bengaluru,
+              Mumbai, Delhi, Hyderabad, Chennai, and Pune—filtered strictly by
+              your diet, spice comfort, and allergen exclusions.
             </p>
           </div>
-        </div>
 
-        <div className="mt-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-sm font-medium">
-          <button
-            type="button"
-            onClick={() => {
-              setMode("login");
-              setError(null);
-            }}
-            className={`rounded-md py-1.5 transition-colors ${
-              mode === "login"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600"
-            }`}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode("signup");
-              setError(null);
-            }}
-            className={`rounded-md py-1.5 transition-colors ${
-              mode === "signup"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600"
-            }`}
-          >
-            Create account
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-          {mode === "signup" && (
-            <div>
-              <label className="block text-xs font-medium text-slate-700">
-                Full name
-              </label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Priya Nair"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Email
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
-            />
-          </div>
-
-          {mode === "signup" && (
-            <>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    City
-                  </label>
-                  <select
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:border-orange-500 focus:outline-none"
-                  >
-                    {CITIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Diet
-                  </label>
-                  <select
-                    value={diet}
-                    onChange={(e) => setDiet(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:border-orange-500 focus:outline-none"
-                  >
-                    <option value="veg">Veg</option>
-                    <option value="jain">Jain</option>
-                    <option value="eggetarian">Eggetarian</option>
-                    <option value="nonveg">Non-Veg</option>
-                  </select>
+          <div className="grid grid-cols-2 gap-3">
+            {SHOWCASE_CARDS.map((card) => (
+              <div
+                key={card.title}
+                className="group relative h-36 overflow-hidden rounded-2xl border border-[#EADFD0] bg-[#FFFDF9] shadow-xs"
+              >
+                <img
+                  src={card.src}
+                  alt={card.title}
+                  className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                <div className="absolute bottom-2.5 left-3 right-3 text-white">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#FFB48F]">
+                    {card.tag}
+                  </div>
+                  <div className="text-xs font-bold">{card.title}</div>
                 </div>
               </div>
+            ))}
+          </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Address (optional)
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[#57534E]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <MapPin className="h-3.5 w-3.5 text-[#E85A1B]" />6 Cities
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Utensils className="h-3.5 w-3.5 text-[#1B4D3E]" />
+              Group Ordering &amp; Split Links
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Sparkles className="h-3.5 w-3.5 text-[#E85A1B]" />
+              Voice &amp; Photo Discovery
+            </span>
+          </div>
+        </div>
+
+        {/* Right Auth Card */}
+        <div className="lg:col-span-6 flex justify-center">
+          <div className="w-full max-w-md rounded-3xl border border-[#EADFD0] bg-[#FFFDF9] p-6 sm:p-7 shadow-lg">
+            <div className="flex items-center gap-3">
+              <TwiggyLogo size="lg" />
+              <div>
+                <h2 className="font-display text-2xl font-bold tracking-tight text-[#1C1917]">
+                  Twiggy Genie
+                </h2>
+                <p className="text-xs text-[#57534E]">
+                  Safe food ordering across 6 Indian cities
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 rounded-2xl bg-[#FAF6F0] p-1 text-xs font-bold border border-[#EADFD0]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("login");
+                  setError(null);
+                }}
+                className={`rounded-xl py-2 transition-all ${
+                  mode === "login"
+                    ? "bg-white text-[#1C1917] shadow-xs"
+                    : "text-[#78716C] hover:text-[#1C1917]"
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signup");
+                  setError(null);
+                }}
+                className={`rounded-xl py-2 transition-all ${
+                  mode === "signup"
+                    ? "bg-white text-[#1C1917] shadow-xs"
+                    : "text-[#78716C] hover:text-[#1C1917]"
+                }`}
+              >
+                Create account
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+              {mode === "signup" && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#44403C]">
+                    Full name
                   </label>
                   <input
                     type="text"
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Auto-filled from city"
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Priya Nair"
+                    className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Budget (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={100}
-                    value={budget}
-                    onChange={(e) => setBudget(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#44403C]">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  Allergens to block
+                <label className="block text-xs font-semibold text-[#44403C]">
+                  Password
                 </label>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {ALLERGENS.map((item) => {
-                    const active = allergens.includes(item);
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        onClick={() => toggleAllergen(item)}
-                        className={`rounded-full border px-2.5 py-0.5 text-xs capitalize transition-colors ${
-                          active
-                            ? "border-orange-600 bg-orange-50 text-orange-700 font-medium"
-                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                        }`}
-                      >
-                        {item.replace("_", " ")}
-                      </button>
-                    );
-                  })}
-                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={mode === "signup" ? 8 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    mode === "signup"
+                      ? "8+ characters with letters & numbers"
+                      : "Enter your password"
+                  }
+                  className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                />
               </div>
-            </>
-          )}
 
-          {error && (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700 border border-rose-200">
-              {error}
-            </p>
-          )}
+              {mode === "signup" && (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#44403C]">
+                        City
+                      </label>
+                      <select
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                      >
+                        {CITIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#44403C]">
+                        Diet
+                      </label>
+                      <select
+                        value={diet}
+                        onChange={(e) => setDiet(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                      >
+                        <option value="veg">Veg</option>
+                        <option value="jain">Jain</option>
+                        <option value="eggetarian">Eggetarian</option>
+                        <option value="nonveg">Non-Veg</option>
+                      </select>
+                    </div>
+                  </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-orange-600 py-2.5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-60 transition-colors"
-          >
-            {loading
-              ? "Please wait..."
-              : mode === "login"
-                ? "Sign in"
-                : "Create account"}
-          </button>
-        </form>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="col-span-2">
+                      <label className="block text-xs font-semibold text-[#44403C]">
+                        Address (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Auto-filled from city"
+                        className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#44403C]">
+                        Budget (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={100}
+                        value={budget}
+                        onChange={(e) => setBudget(Number(e.target.value))}
+                        className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
 
-        <div className="mt-4 border-t border-slate-100 pt-4">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={handleDemoLogin}
-            className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-          >
-            Try demo account (demo@twiggy.in • Bengaluru • Veg • No peanuts)
-          </button>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#44403C]">
+                      Allergens to block
+                    </label>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {ALLERGENS.map((item) => {
+                        const active = allergens.includes(item);
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => toggleAllergen(item)}
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize transition-colors ${
+                              active
+                                ? "border-[#E85A1B] bg-[#FFF2EB] text-[#C9460E]"
+                                : "border-[#EADFD0] bg-white text-[#57534E] hover:bg-[#FAF6F0]"
+                            }`}
+                          >
+                            {item.replace("_", " ")}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {error && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] py-2.5 text-sm font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-60 transition-all"
+              >
+                {loading
+                  ? "Please wait..."
+                  : mode === "login"
+                    ? "Sign in"
+                    : "Create account"}
+              </button>
+            </form>
+
+            <div className="mt-4 border-t border-[#EADFD0] pt-4">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleDemoLogin}
+                className="w-full rounded-xl border border-[#C8DDD4] bg-[#EAF3EF] py-2.5 text-xs font-bold text-[#1B4D3E] hover:bg-[#dcece5] transition-colors"
+              >
+                Try demo account (demo@twiggy.in • Bengaluru • Veg • No peanuts)
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

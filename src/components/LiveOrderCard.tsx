@@ -76,24 +76,31 @@ export function LiveOrderCard({
 
   const currentIdx = STAGES.findIndex((s) => s.key === snapshot.status);
   const isCancelled = snapshot.status === "CANCELLED";
+  const isDelivered = snapshot.status === "DELIVERED";
 
   return (
-    <div className="mt-2 rounded-xl border border-orange-200 bg-orange-50/70 p-3 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-          <Package className="h-4 w-4 text-orange-600" />
-          <span>{snapshot.order_id}</span>
-          <span className="text-slate-500 font-normal">
-            • {snapshot.restaurant_name}
+    <div className="animate-card-in mt-3 rounded-2xl border border-[#EADFD0] bg-[#FFFDF9] p-4 text-xs shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold text-[#1C1917]">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF2EB] text-[#E85A1B]">
+            <Package className="h-4 w-4" />
           </span>
+          <div>
+            <div className="text-xs font-bold text-[#1C1917]">
+              {snapshot.restaurant_name}
+            </div>
+            <div className="font-mono text-[10px] text-[#8A8178]">
+              {snapshot.order_id}
+            </div>
+          </div>
         </div>
         <span
-          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
             isCancelled
-              ? "bg-rose-100 text-rose-700"
-              : snapshot.status === "DELIVERED"
-                ? "bg-emerald-100 text-emerald-700"
-                : "bg-orange-100 text-orange-800"
+              ? "bg-rose-50 text-rose-700 border-rose-200"
+              : isDelivered
+                ? "bg-[#EAF3EF] text-[#1B4D3E] border-[#C8DDD4]"
+                : "bg-[#FFF2EB] text-[#C9460E] border-[#F8D0BD]"
           }`}
         >
           {snapshot.status.replace(/_/g, " ")}
@@ -101,28 +108,31 @@ export function LiveOrderCard({
       </div>
 
       {isCancelled ? (
-        <div className="mt-2 flex items-center gap-1.5 text-rose-700">
-          <XCircle className="h-4 w-4" />
-          <span>Order cancelled</span>
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 text-rose-700">
+          <XCircle className="h-4 w-4 shrink-0" />
+          <span className="font-medium">This order was cancelled.</span>
         </div>
       ) : (
-        <div className="mt-3 grid grid-cols-5 gap-1">
+        <div className="mt-4 grid grid-cols-5 gap-1.5">
           {STAGES.map((stage, idx) => {
             const done = idx <= currentIdx;
+            const active = idx === currentIdx && !isDelivered;
             return (
-              <div key={stage.key} className="flex flex-col items-center gap-1">
+              <div key={stage.key} className="flex flex-col items-center gap-1.5">
                 <div
-                  className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${
+                  className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold transition-colors ${
                     done
-                      ? "bg-emerald-600 text-white"
-                      : "bg-slate-200 text-slate-500"
-                  }`}
+                      ? "bg-[#1B4D3E] text-white shadow-2xs"
+                      : "bg-[#F5EDE1] text-[#8A8178]"
+                  } ${active ? "ring-4 ring-[#C8DDD4]/70" : ""}`}
                 >
-                  {done ? <Check className="h-3 w-3" /> : idx + 1}
+                  {done ? <Check className="h-3.5 w-3.5" /> : idx + 1}
                 </div>
                 <span
                   className={`text-center text-[10px] leading-tight ${
-                    done ? "font-semibold text-slate-800" : "text-slate-400"
+                    done
+                      ? "font-semibold text-[#1C1917]"
+                      : "text-[#8A8178]"
                   }`}
                 >
                   {stage.label}
@@ -133,16 +143,18 @@ export function LiveOrderCard({
         </div>
       )}
 
-      <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-600 border-t border-orange-200/70 pt-2">
-        <span>Total: ₹{snapshot.total_amount}</span>
-        <span className="text-[10px] text-slate-500">
-          Simulated kitchen &amp; courier demo
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#EADFD0] pt-2.5 text-[11px] text-[#57534E]">
+        <span className="font-semibold text-[#1C1917]">
+          Paid ₹{snapshot.total_amount}
         </span>
-        <span className="flex items-center gap-1">
+        <span className="rounded-full bg-[#FAF6F0] px-2 py-0.5 text-[10px] text-[#78716C] border border-[#EADFD0]">
+          Simulated kitchen &amp; courier lifecycle
+        </span>
+        <span className="inline-flex items-center gap-1 font-medium text-[#1B4D3E]">
           <Clock className="h-3 w-3" />
-          {snapshot.status === "DELIVERED"
+          {isDelivered
             ? "Delivered"
-            : `ETA ~${snapshot.eta_minutes} min`}
+            : `Est. ~${snapshot.eta_minutes} min`}
         </span>
       </div>
     </div>
