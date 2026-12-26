@@ -22,6 +22,7 @@ import {
   Camera,
   SlidersHorizontal,
   X,
+  CloudSun,
 } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 import {
@@ -29,7 +30,10 @@ import {
   getSpeechLocaleForPreference,
   type LanguagePreference,
 } from "@/lib/languages";
-import { getTimeOfDaySuggestion } from "@/lib/suggestions";
+import {
+  getTimeOfDaySuggestion,
+  type WeatherContext,
+} from "@/lib/suggestions";
 import { AuthPanel } from "./AuthPanel";
 import { CartSidebar, type CartData, type OrderSummary } from "./CartSidebar";
 import { InteractiveToolCards } from "./InteractiveToolCards";
@@ -105,6 +109,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
   const [listening, setListening] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [weather, setWeather] = useState<WeatherContext | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -192,6 +197,14 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
         setMessages(data.messages ?? []);
       }
     });
+    fetch("/api/suggestions")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.weather) setWeather(data.weather);
+      })
+      .catch(() => {
+        // weather suggestion is optional
+      });
   }, [user, refreshSideState, refreshConversationsList, setMessages]);
 
   async function startNewConversation() {
@@ -588,10 +601,21 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                   </div>
 
                   <div className="text-center">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F3C8B2] bg-[#FFF2EB] px-3 py-1 text-[11px] font-bold text-[#C9460E]">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {mealSuggestion.period} • {mealSuggestion.greeting}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F3C8B2] bg-[#FFF2EB] px-3 py-1 text-[11px] font-bold text-[#C9460E]">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {mealSuggestion.period} • {mealSuggestion.greeting}
+                      </span>
+                      {weather && (
+                        <span
+                          title={weather.headline}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#C8DDD4] bg-[#EAF3EF] px-3 py-1 text-[11px] font-bold text-[#1B4D3E]"
+                        >
+                          <CloudSun className="h-3.5 w-3.5" />
+                          {weather.city}: {weather.label}
+                        </span>
+                      )}
+                    </div>
 
                     <h1 className="font-display mt-3 text-2xl sm:text-3xl font-bold tracking-tight text-[#1C1917]">
                       What&apos;s on your table tonight,{" "}
@@ -614,6 +638,7 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
                         ...(favoriteRestaurants[0]
                           ? [`Order my usual from ${favoriteRestaurants[0]}`]
                           : []),
+                        ...(weather?.prompts.slice(0, 1) ?? []),
                         ...mealSuggestion.prompts,
                         ...QUICK_PROMPTS,
                       ].map((prompt) => (

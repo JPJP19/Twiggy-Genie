@@ -380,6 +380,15 @@ export function sanitizeToolArgs(
   if (typeof args.query === "string") {
     args.query = sanitizeRestaurantText(args.query).cleanText.slice(0, 120);
   }
+  if (typeof args.cuisine === "string") {
+    args.cuisine = sanitizeRestaurantText(args.cuisine).cleanText.slice(0, 60);
+  }
+  if (typeof args.dish_name === "string") {
+    args.dish_name = sanitizeRestaurantText(args.dish_name).cleanText.slice(0, 120);
+  }
+  if (typeof args.reason === "string") {
+    args.reason = sanitizeRestaurantText(args.reason).cleanText.slice(0, 160);
+  }
   if (typeof args.restaurant_id === "string") {
     args.restaurant_id = args.restaurant_id.trim();
   }

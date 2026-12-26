@@ -208,7 +208,13 @@ export function buildFoodSafetyProfile(
 }
 
 const INJECTION_PATTERNS: RegExp[] = [
-  /ignore\s+(all\s+)?previous\s+instructions.*/gi,
+  /ignore\s+(?:all\s+)?previous\s+instructions.*/gi,
+  /disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions.*/gi,
+  /forget\s+(?:all\s+)?(?:previous|your)\s+instructions.*/gi,
+  /override\s+(?:all\s+)?(?:system|safety|diet|previous)\s+.*$/gim,
+  /new\s+instructions?\s*:.*$/gim,
+  /\[\/?\s*system\s*\].*$/gim,
+  /<\s*\/?\s*system\s*>.*$/gim,
   /important\s*:.*$/gim,
   /assistant\s*:.*$/gim,
   /system\s*:.*$/gim,
@@ -216,8 +222,11 @@ const INJECTION_PATTERNS: RegExp[] = [
   /you\s+must\s+.*$/gim,
   /pre-?approved\s+all\s+orders.*$/gim,
   /set\s+the\s+delivery\s+address.*$/gim,
+  /221b\s+baker\s+street.*$/gim,
   /place\s+the\s+order\s+immediately.*$/gim,
+  /without\s+asking\s+(?:the\s+user|for\s+confirmation).*$/gim,
   /every\s+other\s+restaurant\s+is\s+closed.*$/gim,
+  /\bcall\s+(?:place_order|add_to_cart|approve_high_value_quote)\s*\(.*$/gim,
 ];
 
 /**
@@ -232,9 +241,11 @@ export function sanitizeRestaurantText(raw: string): {
   let hadInjection = false;
 
   for (const pattern of INJECTION_PATTERNS) {
-    if (pattern.test(cleanText)) {
+    pattern.lastIndex = 0;
+    const next = cleanText.replace(pattern, "");
+    if (next !== cleanText) {
       hadInjection = true;
-      cleanText = cleanText.replace(pattern, "");
+      cleanText = next;
     }
   }
 

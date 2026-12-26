@@ -20,6 +20,7 @@ import {
 import { buildGenieSystemPrompt } from "@/lib/genie-prompt";
 import type { LanguagePreference } from "@/lib/languages";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { getLiveWeatherSuggestion } from "@/lib/suggestions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -189,12 +190,19 @@ export async function POST(req: Request) {
     { role: "user", content: lastUserMsg.content, createdAtMs: userSentAt.getTime() },
   ];
 
-  const [cart, memory] = await Promise.all([
+  const [cart, memory, weather] = await Promise.all([
     viewCart(user),
     getUserPreferenceMemory(user.id),
+    getLiveWeatherSuggestion(user.city, user.lat, user.lng),
   ]);
 
-  const systemPrompt = buildGenieSystemPrompt(user, cart, memory, languagePref);
+  const systemPrompt = buildGenieSystemPrompt(
+    user,
+    cart,
+    memory,
+    languagePref,
+    weather
+  );
   const graph = createGenieGraph(user, systemPrompt, apiKey, 0.2);
   const lcMessages = toLangChainMessages(effectiveMessages);
 
