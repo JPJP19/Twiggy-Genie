@@ -19,7 +19,11 @@ const signupSchema = z.object({
   password: z.string().min(8),
   name: z.string().min(1).max(80),
   city: z.string().optional(),
-  address: z.string().optional(),
+  address: z
+    .string()
+    .trim()
+    .min(5, "Please enter your delivery address (at least 5 characters).")
+    .max(250),
   diet: z.string().optional(),
   allergens: z.array(z.string()).optional(),
   budget: z.number().int().positive().max(100000).optional(),
@@ -39,8 +43,12 @@ export async function POST(req: Request) {
     const body = await req.json();
     const parsed = signupSchema.safeParse(body);
     if (!parsed.success) {
+      const addressIssue = parsed.error.flatten().fieldErrors.address?.[0];
       return NextResponse.json(
-        { error: "Invalid signup payload", details: parsed.error.flatten() },
+        {
+          error: addressIssue || "Invalid signup details.",
+          details: parsed.error.flatten(),
+        },
         { status: 400 }
       );
     }
@@ -84,7 +92,7 @@ export async function POST(req: Request) {
     }
 
     const cityInfo = normalizeCity(parsed.data.city);
-    const address = parsed.data.address?.trim() || cityInfo.defaultAddress;
+    const address = parsed.data.address.trim();
     const coords = geocodeAddress(cityInfo.city, address);
     const diet = normalizeDiet(parsed.data.diet);
     const allergens = normalizeAllergenList(parsed.data.allergens ?? []);

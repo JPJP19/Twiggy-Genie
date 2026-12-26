@@ -93,13 +93,18 @@ export function AuthPanel({
         mode === "login" ? "/api/auth/login" : "/api/auth/signup";
       const payload =
         mode === "login"
-          ? { email, password }
+          ? {
+              email,
+              password,
+              city,
+              address: address.trim(),
+            }
           : {
               email,
               password,
               name,
               city,
-              address: address.trim() || undefined,
+              address: address.trim(),
               diet,
               allergens,
               budget: Number(budget) || 500,
@@ -181,31 +186,6 @@ export function AuthPanel({
       setOtpNotice(data.message || "A new verification code was sent.");
     } catch {
       setError("Network error while resending code.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleDemoLogin() {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: "demo@twiggy.in",
-          password: "twiggy123",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Demo account login failed");
-        return;
-      }
-      onAuthenticated(data.user);
-    } catch {
-      setError("Network error while signing in.");
     } finally {
       setLoading(false);
     }
@@ -404,6 +384,41 @@ export function AuthPanel({
               </form>
             ) : (
             <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+              {mode === "login" && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#44403C]">
+                      City
+                    </label>
+                    <select
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                    >
+                      {CITIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#44403C]">
+                      Delivery Address *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={5}
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="e.g. 15 Adyar Main Road"
+                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
               {mode === "signup" && (
                 <div>
                   <label className="block text-xs font-semibold text-[#44403C]">
@@ -453,6 +468,41 @@ export function AuthPanel({
                 />
               </div>
 
+              {mode === "login" && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#44403C]">
+                      City
+                    </label>
+                    <select
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                    >
+                      {CITIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#44403C]">
+                      Delivery Address *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={5}
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="e.g. 15 Adyar Main Road"
+                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
               {mode === "signup" && (
                 <>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -492,13 +542,15 @@ export function AuthPanel({
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="col-span-2">
                       <label className="block text-xs font-semibold text-[#44403C]">
-                        Address (optional)
+                        Delivery Address *
                       </label>
                       <input
                         type="text"
+                        required
+                        minLength={5}
                         value={address}
                         onChange={(e) => setAddress(e.target.value)}
-                        placeholder="Auto-filled from city"
+                        placeholder="e.g. 15 Adyar Main Road"
                         className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
                       />
                     </div>
@@ -562,17 +614,6 @@ export function AuthPanel({
               </button>
             </form>
             )}
-
-            <div className="mt-4 border-t border-[#EADFD0] pt-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleDemoLogin}
-                className="w-full rounded-xl border border-[#C8DDD4] bg-[#EAF3EF] py-2.5 text-xs font-bold text-[#1B4D3E] hover:bg-[#dcece5] transition-colors"
-              >
-                Try demo account (demo@twiggy.in • Bengaluru • Veg • No peanuts)
-              </button>
-            </div>
           </div>
         </div>
       </div>

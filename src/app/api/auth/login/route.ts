@@ -4,17 +4,24 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { authOtpChallenges, users } from "@/db/schema";
-import { setSessionCookie, toSafeUser, verifyPassword } from "@/lib/auth";
+import { verifyPassword } from "@/lib/auth";
 import {
   normalizeAndValidateEmail,
   OTP_TTL_MS,
   sendNeonEmailOtp,
 } from "@/lib/email-otp";
+import { geocodeAddress, normalizeCity } from "@/lib/geo";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const loginSchema = z.object({
   email: z.string().min(3).max(254),
   password: z.string().min(1),
+  address: z
+    .string()
+    .trim()
+    .min(5, "Please enter your delivery address (at least 5 characters).")
+    .max(250),
+  city: z.string().optional(),
 });
 
 export async function POST(req: Request) {
@@ -31,8 +38,11 @@ export async function POST(req: Request) {
     const body = await req.json();
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
+      const addressIssue = parsed.error.flatten().fieldErrors.address?.[0];
       return NextResponse.json(
-        { error: "Invalid email or password format." },
+        {
+          error: addressIssue || "Invalid email, password, or delivery address.",
+        },
         { status: 400 }
       );
     }
@@ -63,12 +73,6 @@ export async function POST(req: Request) {
       );
     }
 
-    // Built-in showcase demo account uses a synthetic address without a real inbox.
-    if (email === "demo@twiggy.in") {
-      await setSessionCookie(user.id);
-      return NextResponse.json({ user: toSafeUser(user) });
-    }
-
     const otpRl = await checkRateLimit(`otp_send:${email}`, 5, 10 * 60 * 1000);
     if (!otpRl.allowed) {
       return NextResponse.json(
@@ -80,6 +84,12 @@ export async function POST(req: Request) {
       );
     }
 
+    const targetCity = parsed.data.city?.trim()
+      ? normalizeCity(parsed.data.city).city
+      : user.city;
+    const deliveryAddress = parsed.data.address.trim();
+    const coords = geocodeAddress(targetCity, deliveryAddress);
+
     const challengeId = `otp_${crypto.randomUUID()}`;
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
@@ -88,7 +98,17 @@ export async function POST(req: Request) {
       purpose: "login",
       email,
       userId: user.id,
-      pendingSignup: null,
+      pendingSignup: {
+        passwordHash: user.passwordHash,
+        name: user.name,
+        city: targetCity,
+        address: deliveryAddress,
+        lat: coords.lat,
+        lng: coords.lng,
+        diet: user.diet,
+        allergens: user.allergens ?? [],
+        budget: user.budget,
+      },
       attempts: 0,
       expiresAt,
     });

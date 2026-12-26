@@ -105,9 +105,20 @@ export async function POST(req: Request) {
         if (!claimed.userId) {
           return { error: "User account not found.", status: 404 as const };
         }
+        const pendingAddress = claimed.pendingSignup;
         const [updatedUser] = await tx
           .update(users)
-          .set({ emailVerified: true })
+          .set({
+            emailVerified: true,
+            ...(pendingAddress
+              ? {
+                  city: pendingAddress.city,
+                  address: pendingAddress.address,
+                  lat: pendingAddress.lat,
+                  lng: pendingAddress.lng,
+                }
+              : {}),
+          })
           .where(eq(users.id, claimed.userId))
           .returning();
         if (!updatedUser) {
