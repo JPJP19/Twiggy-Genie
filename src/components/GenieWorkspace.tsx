@@ -779,8 +779,11 @@ export function GenieWorkspace({ initialUser }: { initialUser: SafeUser | null }
           {/* Floating Input Dock */}
           <form
             onSubmit={handleSubmit}
-            className="border-t border-[#EADFD0] bg-[#FFFDF9] p-3 sm:px-5 sm:py-3.5"
+            className="border-t border-[#EADFD0] bg-[#FFFDF9] px-3 pt-2 pb-3 sm:px-5 sm:pt-2.5 sm:pb-3.5"
           >
+            <p className="mx-auto mb-1.5 max-w-4xl text-center text-[11px] text-[#8A8178]">
+              Genie is an automated chatbot and can make mistakes. Please check dishes, allergens, and prices before confirming.
+            </p>
             <div className="mx-auto flex max-w-4xl items-center gap-2 rounded-2xl border border-[#DFD2C0] bg-[#FAF6F0] p-1.5 shadow-xs focus-within:border-[#E85A1B] focus-within:ring-2 focus-within:ring-[#E85A1B]/15 transition-all">
               <input
                 ref={photoInputRef}
