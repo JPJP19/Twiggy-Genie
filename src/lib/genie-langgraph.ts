@@ -475,6 +475,71 @@ export function applyPostToolHook(
   }
 }
 
+const DEFAULT_MODEL_FALLBACKS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3-flash-preview",
+];
+
+const modelCooldownUntil = new Map<string, number>();
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function getGeminiModelCandidates(): string[] {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  const base = configured
+    ? [configured, ...DEFAULT_MODEL_FALLBACKS]
+    : DEFAULT_MODEL_FALLBACKS;
+  const unique = [...new Set(base)];
+  const now = Date.now();
+  const ready = unique.filter((m) => (modelCooldownUntil.get(m) ?? 0) <= now);
+  const cooling = unique.filter((m) => (modelCooldownUntil.get(m) ?? 0) > now);
+  return [...ready, ...cooling];
+}
+
+export function isQuotaOrRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return (
+    /\[429\s*\]|\b429\b|quota\s+exceeded|rate[- ]?limit|RESOURCE_EXHAUSTED|QuotaFailure/i.test(
+      msg
+    )
+  );
+}
+
+export function formatFriendlyLlmError(err: unknown): string {
+  if (isQuotaOrRateLimitError(err)) {
+    return "Genie hit the temporary AI request limit right now. Please wait a moment and try again, or browse restaurants directly from the menu.";
+  }
+  return "Genie ran into a temporary issue generating a reply. Please try sending your message again.";
+}
+
+export async function invokeWithGeminiFallback<T>(
+  runForModel: (modelName: string) => Promise<T>
+): Promise<T> {
+  const candidates = getGeminiModelCandidates();
+  let lastError: unknown = null;
+
+  for (const candidate of candidates) {
+    try {
+      const result = await runForModel(candidate);
+      modelCooldownUntil.delete(candidate);
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (isQuotaOrRateLimitError(err)) {
+        modelCooldownUntil.set(candidate, Date.now() + QUOTA_COOLDOWN_MS);
+        console.warn(
+          `Gemini model ${candidate} hit quota/429; falling back to next available model.`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError;
+}
+
 export function createGenieGraph(
   user: SafeUser,
   systemPrompt: string,
@@ -482,17 +547,7 @@ export function createGenieGraph(
   temperature = 0.2,
   streaming = true
 ) {
-  const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-  const llm = new ChatGoogleGenerativeAI({
-    model: modelName,
-    apiKey,
-    temperature,
-    streaming,
-    maxRetries: 2,
-  });
-
   const tools = createLangGraphTools(user);
-  const llmWithTools = llm.bindTools(tools);
   const toolNode = new ToolNode(tools);
 
   async function agentNode(state: typeof GenieGraphState.State) {
@@ -522,10 +577,16 @@ export function createGenieGraph(
       });
     });
 
-    const response = await llmWithTools.invoke([
-      new SystemMessage(systemPrompt),
-      ...messagesForLlm,
-    ]);
+    const response = await invokeWithGeminiFallback(async (modelName) => {
+      const llm = new ChatGoogleGenerativeAI({
+        model: modelName,
+        apiKey,
+        temperature,
+        streaming,
+        maxRetries: 0,
+      }).bindTools(tools);
+      return llm.invoke([new SystemMessage(systemPrompt), ...messagesForLlm]);
+    });
     return { messages: [response] };
   }
 

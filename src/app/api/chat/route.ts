@@ -13,6 +13,7 @@ import { getUserPreferenceMemory, viewCart } from "@/lib/commerce";
 import {
   createGenieGraph,
   extractTextFromChunkContent,
+  formatFriendlyLlmError,
   toLangChainMessages,
   type ChatHistoryMessage,
 } from "@/lib/genie-langgraph";
@@ -320,7 +321,7 @@ export async function POST(req: Request) {
     },
     onError: (err) => {
       console.error("LangGraph chat error:", err);
-      return err instanceof Error ? err.message : "Chat failed.";
+      return formatFriendlyLlmError(err);
     },
   });
 }

@@ -8,6 +8,11 @@ import { getDb } from "@/db";
 import { chatMessages, conversations } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
 import { searchRestaurants } from "@/lib/commerce";
+import {
+  formatFriendlyLlmError,
+  invokeWithGeminiFallback,
+  isQuotaOrRateLimitError,
+} from "@/lib/genie-langgraph";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const photoSchema = z.object({
@@ -56,14 +61,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const llm = new ChatGoogleGenerativeAI({
-      model: modelName,
-      apiKey,
-      temperature: 0.1,
-      maxRetries: 1,
-    });
-
     const dataUrl = `data:${parsed.data.mimeType};base64,${parsed.data.imageBase64}`;
     const visionMsg = new HumanMessage({
       content: [
@@ -78,7 +75,15 @@ export async function POST(req: Request) {
       ],
     });
 
-    const reply = await llm.invoke([visionMsg]);
+    const reply = await invokeWithGeminiFallback(async (modelName) => {
+      const llm = new ChatGoogleGenerativeAI({
+        model: modelName,
+        apiKey,
+        temperature: 0.1,
+        maxRetries: 0,
+      });
+      return llm.invoke([visionMsg]);
+    });
     const rawText =
       typeof reply.content === "string"
         ? reply.content
@@ -196,9 +201,10 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     console.error("Photo-to-cart error:", error);
+    const status = isQuotaOrRateLimitError(error) ? 429 : 500;
     return NextResponse.json(
-      { error: "Failed to analyze photo." },
-      { status: 500 }
+      { error: status === 429 ? formatFriendlyLlmError(error) : "Failed to analyze photo." },
+      { status }
     );
   }
 }
