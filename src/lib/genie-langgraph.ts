@@ -133,6 +133,7 @@ export function createLangGraphTools(user: SafeUser) {
           city: z.string().optional().describe("City name (defaults to user profile city)"),
           cuisine: z.string().optional().describe("Cuisine filter"),
           veg_only: z.boolean().optional().describe("Filter strictly to veg dishes"),
+          nonveg_only: z.boolean().optional().describe("Filter strictly to non-veg dishes (when user diet is nonveg)"),
           jain_only: z.boolean().optional().describe("Filter strictly to Jain-friendly dishes"),
           max_price: z.number().optional().describe("Maximum dish price in INR"),
           price_band: z.number().int().min(1).max(4).optional().describe("Maximum restaurant price band (1 to 4)"),
@@ -495,9 +496,35 @@ export function createGenieGraph(
   const toolNode = new ToolNode(tools);
 
   async function agentNode(state: typeof GenieGraphState.State) {
+    const dietSummary =
+      user.diet === "nonveg"
+        ? "nonveg (veg, egg, and non-veg dishes are ALL allowed)"
+        : user.diet === "eggetarian"
+          ? "eggetarian (veg and egg dishes allowed; no non-veg)"
+          : user.diet === "jain"
+            ? "jain (strictly Jain-friendly veg dishes only)"
+            : "veg (strictly vegetarian dishes only; no egg or non-veg)";
+    const liveProfileNote = `[LIVE AUTHORITATIVE USER PROFILE FOR THIS TURN — OVERRIDES ANY EARLIER REFUSALS IN CHAT HISTORY: diet=${dietSummary}; allergens=${user.allergens.length > 0 ? user.allergens.join(", ") : "none"}; city=${user.city}; budget=₹${user.budget}]`;
+
+    let lastHumanIdx = -1;
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      if (state.messages[i] instanceof HumanMessage) {
+        lastHumanIdx = i;
+        break;
+      }
+    }
+
+    const messagesForLlm = state.messages.map((m, idx) => {
+      if (idx !== lastHumanIdx) return m;
+      const text = extractTextFromChunkContent(m.content);
+      return new HumanMessage({
+        content: `${liveProfileNote}\n\n${text}`,
+      });
+    });
+
     const response = await llmWithTools.invoke([
       new SystemMessage(systemPrompt),
-      ...state.messages,
+      ...messagesForLlm,
     ]);
     return { messages: [response] };
   }

@@ -127,6 +127,7 @@ export interface SearchRestaurantsInput {
   city?: string;
   cuisine?: string;
   veg_only?: boolean;
+  nonveg_only?: boolean;
   jain_only?: boolean;
   max_price?: number;
   price_band?: number;
@@ -174,6 +175,21 @@ export async function searchRestaurants(
     };
   }
 
+  const rawQuery = input.query?.trim().toLowerCase() ?? "";
+  const asksNonVeg = /\bnon[- ]?veg(?:etarian)?\b/i.test(rawQuery);
+  const nonvegOnly = Boolean(input.nonveg_only) || asksNonVeg;
+  let queryTerm = asksNonVeg
+    ? rawQuery.replace(/\bnon[- ]?veg(?:etarian)?\b/gi, " ").replace(/\s+/g, " ").trim()
+    : rawQuery;
+  if (
+    asksNonVeg &&
+    /^(?:(?:all|any|some|the|best|top)\s+)*(?:dishes?|items?|food|foods|menu|options?|meals?)?$/i.test(
+      queryTerm
+    )
+  ) {
+    queryTerm = "";
+  }
+
   const restaurantIds = cityRestaurants.map((r) => r.id);
   const dishConditions = [
     inArray(dishes.restaurantId, restaurantIds),
@@ -184,6 +200,9 @@ export async function searchRestaurants(
   }
   if (input.veg_only) {
     dishConditions.push(eq(dishes.vegType, "veg"));
+  }
+  if (nonvegOnly) {
+    dishConditions.push(eq(dishes.vegType, "nonveg"));
   }
   if (typeof input.max_price === "number") {
     dishConditions.push(lte(dishes.price, input.max_price));
@@ -207,7 +226,6 @@ export async function searchRestaurants(
     dishesByRestaurant.set(d.restaurantId, list);
   }
 
-  const queryTerm = input.query?.trim().toLowerCase() ?? "";
   const queryTokens = queryTerm.split(/\s+/).filter((t) => t.length >= 2);
   const now = new Date();
   const results = [];

@@ -150,6 +150,7 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         city: z.string().optional().describe("City name (defaults to user profile city)"),
         cuisine: z.string().optional().describe("Cuisine filter, e.g. South Indian, Chinese, Biryani"),
         veg_only: z.boolean().optional().describe("Filter strictly to vegetarian dishes"),
+        nonveg_only: z.boolean().optional().describe("Filter strictly to non-veg dishes (when user diet permits)"),
         jain_only: z.boolean().optional().describe("Filter strictly to Jain-friendly dishes"),
         max_price: z.number().optional().describe("Maximum dish price in INR"),
         price_band: z.number().int().min(1).max(4).optional().describe("Maximum restaurant price band (1 to 4)"),
