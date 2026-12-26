@@ -663,13 +663,15 @@ function AuthenticatedWorkspace({
                     </h1>
 
                     <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[#57534E]">
-                      {user.diet === "nonveg"
-                        ? "Showing vegetarian, egg, and non-vegetarian kitchens"
-                        : `Strictly filtered for your ${user.diet} profile (non-veg dishes hidden)`}
+                      Curated dishes matched to your{" "}
+                      {user.diet === "jain"
+                        ? "Jain"
+                        : (DIET_LABELS[user.diet] ?? user.diet).toLowerCase()}{" "}
+                      preferences
                       {user.allergens.length > 0
-                        ? ` with ${user.allergens.join(", ")} blocked`
+                        ? ` with ${user.allergens.join(", ")} excluded`
                         : ""}
-                      . Every order is previewed with full fee details before you
+                      . Review every item and full price breakdown before you
                       confirm.
                     </p>
 
