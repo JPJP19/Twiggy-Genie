@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ShieldCheck, X } from "lucide-react";
+import { CheckCircle2, Phone, ShieldCheck, X } from "lucide-react";
 import type { SafeUser } from "@/lib/auth";
 
 const CITIES = [
@@ -33,12 +33,18 @@ export function ProfileModal({
   onSaved: (next: SafeUser) => void;
 }) {
   const [name, setName] = useState(user.name);
+  const [phone, setPhone] = useState(user.phone ?? "");
+  const [phoneVerified, setPhoneVerified] = useState(user.phoneVerified);
   const [city, setCity] = useState(user.city);
   const [address, setAddress] = useState(user.address);
   const [diet, setDiet] = useState(user.diet);
   const [allergens, setAllergens] = useState<string[]>(user.allergens);
   const [budget, setBudget] = useState(user.budget);
   const [saving, setSaving] = useState(false);
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpMessage, setOtpMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const toggleAllergen = (item: string) => {
@@ -57,6 +63,7 @@ export function ProfileModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
+          ...(phone.trim() ? { phone: phone.trim() } : {}),
           city,
           address,
           diet,
@@ -73,6 +80,63 @@ export function ProfileModal({
       onClose();
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSendPhoneOtp() {
+    setError(null);
+    setOtpMessage(null);
+    setOtpBusy(true);
+    try {
+      const res = await fetch("/api/profile/verify-phone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "send", phone: phone.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Could not send verification code.");
+        return;
+      }
+      setOtpChallengeId(data.challenge_id);
+      setOtpCode("");
+      setOtpMessage(data.message);
+    } catch {
+      setError("Network error while sending code.");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function handleConfirmPhoneOtp() {
+    if (!otpChallengeId) return;
+    setError(null);
+    setOtpBusy(true);
+    try {
+      const res = await fetch("/api/profile/verify-phone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify",
+          challenge_id: otpChallengeId,
+          otp: otpCode.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Invalid verification code.");
+        return;
+      }
+      setPhone(data.user.phone ?? phone);
+      setPhoneVerified(Boolean(data.user.phoneVerified));
+      setOtpChallengeId(null);
+      setOtpCode("");
+      setOtpMessage("Mobile number confirmed for delivery partner contact.");
+      onSaved(data.user);
+    } catch {
+      setError("Network error while verifying code.");
+    } finally {
+      setOtpBusy(false);
     }
   }
 
@@ -162,6 +226,85 @@ export function ProfileModal({
                 <option value="nonveg">Non-Veg</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-[#44403C]">
+                Mobile Number (for delivery partner calls)
+              </label>
+              {phoneVerified && phone.trim() === (user.phone ?? "") ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#EAF3EF] px-2 py-0.5 text-[10px] font-bold text-[#1B4D3E]">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Verified
+                </span>
+              ) : (
+                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                  Needs OTP confirmation
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex gap-2">
+              <div className="relative flex-1">
+                <Phone className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#8A8178]" />
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    if (e.target.value.trim() !== (user.phone ?? "")) {
+                      setPhoneVerified(false);
+                    }
+                  }}
+                  placeholder="e.g. 9876543210 or +91 9876543210"
+                  className="w-full rounded-xl border border-[#DFD2C0] bg-white pl-8 pr-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                />
+              </div>
+              {(!phoneVerified || phone.trim() !== (user.phone ?? "")) &&
+                phone.trim().length >= 8 && (
+                  <button
+                    type="button"
+                    disabled={otpBusy}
+                    onClick={handleSendPhoneOtp}
+                    className="shrink-0 rounded-xl border border-[#1B4D3E] bg-[#EAF3EF] px-3 py-2 text-xs font-bold text-[#1B4D3E] hover:bg-[#DDECE5] disabled:opacity-50 transition-colors"
+                  >
+                    {otpBusy ? "Sending..." : "Verify via Email OTP"}
+                  </button>
+                )}
+            </div>
+            {otpChallengeId && (
+              <div className="mt-2 rounded-xl border border-[#C8DDD4] bg-[#F4F9F6] p-2.5 space-y-2">
+                <p className="text-[11px] text-[#1B4D3E]">
+                  {otpMessage || "Enter the 6-digit code sent to your email."}
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) =>
+                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    placeholder="6-digit OTP"
+                    className="flex-1 rounded-lg border border-[#C8DDD4] bg-white px-2.5 py-1.5 font-mono text-xs font-bold tracking-widest text-[#1C1917] focus:border-[#1B4D3E] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={otpBusy || otpCode.length !== 6}
+                    onClick={handleConfirmPhoneOtp}
+                    className="rounded-lg bg-[#1B4D3E] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {otpBusy ? "Checking..." : "Confirm"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!otpChallengeId && otpMessage && (
+              <p className="mt-1.5 text-[11px] font-medium text-[#1B4D3E]">
+                {otpMessage}
+              </p>
+            )}
           </div>
 
           <div>

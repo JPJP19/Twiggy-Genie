@@ -44,6 +44,8 @@ export const users = pgTable("users", {
   diet: text("diet").$type<DietType>().notNull().default("veg"),
   allergens: jsonb("allergens").$type<string[]>().notNull().default([]),
   budget: integer("budget").notNull().default(500),
+  phone: text("phone"),
+  phoneVerified: boolean("phone_verified").notNull().default(false),
   emailVerified: boolean("email_verified").notNull().default(false),
   isEval: boolean("is_eval").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -318,6 +320,7 @@ export interface PendingSignupPayload {
   diet: DietType;
   allergens: string[];
   budget: number;
+  phone?: string | null;
 }
 
 export const authOtpChallenges = pgTable(
@@ -357,4 +360,40 @@ export const splitLinks = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [uniqueIndex("split_links_order_unique_idx").on(table.orderId)]
+);
+
+export const deliveryMessages = pgTable(
+  "delivery_messages",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    senderRole: text("sender_role").$type<"customer" | "partner">().notNull(),
+    senderName: text("sender_name").notNull(),
+    message: text("message").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("delivery_messages_order_idx").on(table.orderId)]
+);
+
+export const orderRatings = pgTable(
+  "order_ratings",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    foodRating: integer("food_rating").notNull(),
+    deliveryRating: integer("delivery_rating").notNull(),
+    reviewText: text("review_text").notNull().default(""),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("order_ratings_order_unique_idx").on(table.orderId)]
 );

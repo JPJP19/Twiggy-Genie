@@ -7,6 +7,7 @@ import { authOtpChallenges, users } from "@/db/schema";
 import { verifyPassword } from "@/lib/auth";
 import {
   normalizeAndValidateEmail,
+  normalizeAndValidatePhone,
   OTP_TTL_MS,
   sendNeonEmailOtp,
 } from "@/lib/email-otp";
@@ -16,6 +17,11 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 const loginSchema = z.object({
   email: z.string().min(3).max(254),
   password: z.string().min(1),
+  phone: z
+    .string()
+    .trim()
+    .min(8, "Please enter a valid mobile number for delivery updates.")
+    .max(24),
   address: z
     .string()
     .trim()
@@ -38,10 +44,13 @@ export async function POST(req: Request) {
     const body = await req.json();
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
-      const addressIssue = parsed.error.flatten().fieldErrors.address?.[0];
+      const fields = parsed.error.flatten().fieldErrors;
+      const issue = fields.phone?.[0] || fields.address?.[0];
       return NextResponse.json(
         {
-          error: addressIssue || "Invalid email, password, or delivery address.",
+          error:
+            issue ||
+            "Invalid email, password, mobile number, or delivery address.",
         },
         { status: 400 }
       );
@@ -51,6 +60,17 @@ export async function POST(req: Request) {
     if (!email) {
       return NextResponse.json(
         { error: "Please enter a valid email address." },
+        { status: 400 }
+      );
+    }
+
+    const phone = normalizeAndValidatePhone(parsed.data.phone);
+    if (!phone) {
+      return NextResponse.json(
+        {
+          error:
+            "Please enter a valid 10-digit Indian mobile number or international number with country code (e.g. +91 9876543210).",
+        },
         { status: 400 }
       );
     }
@@ -108,6 +128,7 @@ export async function POST(req: Request) {
         diet: user.diet,
         allergens: user.allergens ?? [],
         budget: user.budget,
+        phone,
       },
       attempts: 0,
       expiresAt,

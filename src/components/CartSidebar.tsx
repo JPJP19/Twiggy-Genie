@@ -19,7 +19,9 @@ import {
   Navigation,
 } from "lucide-react";
 import { getDishImageUrl } from "@/lib/food-images";
+import { DeliveryChatPanel } from "./DeliveryChatPanel";
 import { LiveOrderCard } from "./LiveOrderCard";
+import { OrderRatingPanel, type OrderRatingData } from "./OrderRatingPanel";
 
 export interface CartData {
   restaurant: {
@@ -59,18 +61,25 @@ export interface OrderSummary {
   total_amount: number;
   eta_minutes: number;
   placed_at: string;
+  rating?: OrderRatingData | null;
   items: { dish_id: string; name: string; quantity: number; unit_price: number }[];
 }
 
 export function CartSidebar({
   cart,
   orders,
+  userPhone,
+  phoneVerified,
+  onOpenProfile,
   onCartUpdated,
   onOrderPlaced,
   onRefresh,
 }: {
   cart: CartData;
   orders: OrderSummary[];
+  userPhone?: string | null;
+  phoneVerified?: boolean;
+  onOpenProfile?: () => void;
   onCartUpdated: (next: CartData) => void;
   onOrderPlaced: () => void;
   onRefresh: () => void;
@@ -799,6 +808,13 @@ export function CartSidebar({
                   etaMinutes={order.eta_minutes}
                   onStatusChange={onRefresh}
                 />
+                <DeliveryChatPanel
+                  orderId={order.order_id}
+                  status={order.status}
+                  userPhone={userPhone}
+                  phoneVerified={phoneVerified}
+                  onOpenProfile={onOpenProfile}
+                />
                 <button
                   type="button"
                   disabled={busy}
@@ -938,13 +954,32 @@ export function CartSidebar({
                     </div>
 
                     {showTrack && (
-                      <LiveOrderCard
+                      <>
+                        <LiveOrderCard
+                          orderId={order.order_id}
+                          initialStatus={order.status}
+                          restaurantName={order.restaurant_name}
+                          totalAmount={order.total_amount}
+                          etaMinutes={order.eta_minutes}
+                          onStatusChange={onRefresh}
+                        />
+                        {order.status !== "CANCELLED" && (
+                          <DeliveryChatPanel
+                            orderId={order.order_id}
+                            status={order.status}
+                            userPhone={userPhone}
+                            phoneVerified={phoneVerified}
+                            onOpenProfile={onOpenProfile}
+                          />
+                        )}
+                      </>
+                    )}
+
+                    {order.status === "DELIVERED" && (
+                      <OrderRatingPanel
                         orderId={order.order_id}
-                        initialStatus={order.status}
-                        restaurantName={order.restaurant_name}
-                        totalAmount={order.total_amount}
-                        etaMinutes={order.eta_minutes}
-                        onStatusChange={onRefresh}
+                        initialRating={order.rating}
+                        onRated={() => onRefresh()}
                       />
                     )}
 

@@ -15,6 +15,8 @@ export type SafeUser = {
   diet: DietType;
   allergens: string[];
   budget: number;
+  phone: string | null;
+  phoneVerified: boolean;
   isEval: boolean;
   scopes?: string[];
 };
@@ -129,6 +131,8 @@ export function toSafeUser(
     diet: row.diet,
     allergens: row.allergens ?? [],
     budget: row.budget,
+    phone: row.phone ?? null,
+    phoneVerified: row.phoneVerified ?? false,
     isEval: row.isEval,
     ...(scopes ? { scopes } : {}),
   };

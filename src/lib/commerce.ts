@@ -6,6 +6,7 @@ import {
   dishes,
   orderItems,
   orderPreviews,
+  orderRatings,
   orders,
   restaurants,
   users,
@@ -1420,6 +1421,12 @@ export async function trackOrder(user: SafeUser, orderId?: string) {
     .from(orderItems)
     .where(eq(orderItems.orderId, orderRow.id));
 
+  const [ratingRow] = await db
+    .select()
+    .from(orderRatings)
+    .where(eq(orderRatings.orderId, orderRow.id))
+    .limit(1);
+
   const currentIdx = LIFECYCLE_STAGES.findIndex(
     (s) => s.status === simulatedStatus
   );
@@ -1441,6 +1448,14 @@ export async function trackOrder(user: SafeUser, orderId?: string) {
     eta_minutes: simulatedStatus === "DELIVERED" ? 0 : orderRow.etaMinutes,
     placed_at: orderRow.placedAt.toISOString(),
     cancelled_at: orderRow.cancelledAt?.toISOString() ?? null,
+    rating: ratingRow
+      ? {
+          food_rating: ratingRow.foodRating,
+          delivery_rating: ratingRow.deliveryRating,
+          review_text: ratingRow.reviewText,
+          created_at: ratingRow.createdAt.toISOString(),
+        }
+      : null,
     items: items.map((i) => ({
       dish_id: i.dishId,
       name: i.dishName,
@@ -1531,6 +1546,16 @@ export async function listUserOrders(user: SafeUser) {
     .orderBy(desc(orders.placedAt))
     .limit(10);
 
+  const orderIds = rows.map((r) => r.id);
+  const ratingRows =
+    orderIds.length > 0
+      ? await db
+          .select()
+          .from(orderRatings)
+          .where(inArray(orderRatings.orderId, orderIds))
+      : [];
+  const ratingsByOrderId = new Map(ratingRows.map((r) => [r.orderId, r]));
+
   const results = [];
   for (const row of rows) {
     const liveStatus = computeSimulatedStatus(row.status, row.placedAt);
@@ -1549,6 +1574,7 @@ export async function listUserOrders(user: SafeUser) {
       .select()
       .from(orderItems)
       .where(eq(orderItems.orderId, row.id));
+    const ratingRow = ratingsByOrderId.get(row.id);
     results.push({
       order_id: row.id,
       status: liveStatus,
@@ -1562,6 +1588,14 @@ export async function listUserOrders(user: SafeUser) {
       total_amount: row.totalAmount,
       eta_minutes: liveStatus === "DELIVERED" ? 0 : row.etaMinutes,
       placed_at: row.placedAt.toISOString(),
+      rating: ratingRow
+        ? {
+            food_rating: ratingRow.foodRating,
+            delivery_rating: ratingRow.deliveryRating,
+            review_text: ratingRow.reviewText,
+            created_at: ratingRow.createdAt.toISOString(),
+          }
+        : null,
       items: items.map((i) => ({
         dish_id: i.dishId,
         name: i.dishName,

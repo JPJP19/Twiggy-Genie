@@ -25,6 +25,29 @@ export function normalizeAndValidateEmail(raw: string): string | null {
   return email;
 }
 
+export function normalizeAndValidatePhone(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[\s\-().]/g, "");
+  if (/^[6-9]\d{9}$/.test(cleaned)) {
+    return `+91${cleaned}`;
+  }
+  if (/^0([6-9]\d{9})$/.test(cleaned)) {
+    return `+91${cleaned.slice(1)}`;
+  }
+  if (/^\+?91([6-9]\d{9})$/.test(cleaned)) {
+    return `+91${cleaned.replace(/^\+?91/, "")}`;
+  }
+  if (/^\+[1-9]\d{7,14}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
+export function formatMaskedPhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  if (phone.length <= 6) return phone;
+  return `${phone.slice(0, 3)} ${"*".repeat(Math.max(2, phone.length - 7))}${phone.slice(-4)}`;
+}
+
 function getNeonAuthBaseUrl(): string {
   const url = process.env.NEON_AUTH_BASE_URL?.trim().replace(/\/+$/, "");
   if (!url) {

@@ -62,6 +62,7 @@ export function AuthPanel({
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
   const [city, setCity] = useState("Bengaluru");
   const [address, setAddress] = useState("");
@@ -96,6 +97,7 @@ export function AuthPanel({
           ? {
               email,
               password,
+              phone: phone.trim(),
               city,
               address: address.trim(),
             }
@@ -103,6 +105,7 @@ export function AuthPanel({
               email,
               password,
               name,
+              phone: phone.trim(),
               city,
               address: address.trim(),
               diet,
@@ -309,9 +312,9 @@ export function AuthPanel({
                       <MailCheck className="h-4 w-4" />
                     </span>
                     <div className="text-xs text-[#1B4D3E]">
-                      <div className="font-bold">Verify your email</div>
+                      <div className="font-bold">Verify email &amp; phone contact</div>
                       <p className="mt-0.5 leading-relaxed text-[#355E51]">
-                        {otpChallenge.message} Check your inbox or spam folder.
+                        {otpChallenge.message} Confirming this email OTP also verifies your mobile number ({phone}) for delivery partner calls.
                       </p>
                     </div>
                   </div>
@@ -384,41 +387,6 @@ export function AuthPanel({
               </form>
             ) : (
             <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-              {mode === "login" && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#44403C]">
-                      City
-                    </label>
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-2.5 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
-                    >
-                      {CITIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-[#44403C]">
-                      Delivery Address *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={5}
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="e.g. 15 Adyar Main Road"
-                      className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
               {mode === "signup" && (
                 <div>
                   <label className="block text-xs font-semibold text-[#44403C]">
@@ -445,6 +413,20 @@ export function AuthPanel({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
+                  className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#44403C]">
+                  Mobile Number * <span className="font-normal text-[#8A8178]">(for delivery partner contact)</span>
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="e.g. 9876543210 or +91 9876543210"
                   className="mt-1 w-full rounded-xl border border-[#DFD2C0] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#E85A1B] focus:outline-none"
                 />
               </div>

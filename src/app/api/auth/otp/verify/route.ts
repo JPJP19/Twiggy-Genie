@@ -116,6 +116,12 @@ export async function POST(req: Request) {
                   address: pendingAddress.address,
                   lat: pendingAddress.lat,
                   lng: pendingAddress.lng,
+                  ...(pendingAddress.phone
+                    ? {
+                        phone: pendingAddress.phone,
+                        phoneVerified: true,
+                      }
+                    : {}),
                 }
               : {}),
           })
@@ -156,6 +162,8 @@ export async function POST(req: Request) {
           diet: pending.diet,
           allergens: pending.allergens,
           budget: pending.budget,
+          phone: pending.phone ?? null,
+          phoneVerified: Boolean(pending.phone),
           emailVerified: true,
           isEval: false,
         })

@@ -950,6 +950,9 @@ function AuthenticatedWorkspace({
             <CartSidebar
               cart={cart}
               orders={orders}
+              userPhone={user.phone}
+              phoneVerified={user.phoneVerified}
+              onOpenProfile={() => setProfileOpen(true)}
               onCartUpdated={setCart}
               onOrderPlaced={refreshSideState}
               onRefresh={refreshSideState}

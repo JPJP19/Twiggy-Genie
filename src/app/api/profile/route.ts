@@ -9,11 +9,13 @@ import {
   revokeBearerToken,
   toSafeUser,
 } from "@/lib/auth";
+import { normalizeAndValidatePhone } from "@/lib/email-otp";
 import { geocodeAddress, normalizeCity } from "@/lib/geo";
 import { normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
 
 const patchProfileSchema = z.object({
   name: z.string().min(1).max(80).optional(),
+  phone: z.string().trim().min(8).max(24).optional(),
   address: z.string().min(3).max(250).optional(),
   city: z.string().optional(),
   diet: z.string().optional(),
@@ -59,6 +61,22 @@ export async function PATCH(req: Request) {
         : user.address;
 
     if (parsed.data.name) updates.name = parsed.data.name.trim();
+    if (typeof parsed.data.phone === "string") {
+      const normalizedPhone = normalizeAndValidatePhone(parsed.data.phone);
+      if (!normalizedPhone) {
+        return NextResponse.json(
+          {
+            error:
+              "Please enter a valid 10-digit Indian mobile number or international number with country code.",
+          },
+          { status: 400 }
+        );
+      }
+      if (normalizedPhone !== user.phone) {
+        updates.phone = normalizedPhone;
+        updates.phoneVerified = false;
+      }
+    }
     if (parsed.data.city || parsed.data.address) {
       const coords = geocodeAddress(targetCity, targetAddress);
       updates.city = targetCity;

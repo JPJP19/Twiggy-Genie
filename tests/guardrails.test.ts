@@ -19,6 +19,10 @@ import {
 } from "@/lib/geo";
 import { calculateOrderFees, computeSimulatedStatus } from "@/lib/commerce";
 import {
+  formatMaskedPhone,
+  normalizeAndValidatePhone,
+} from "@/lib/email-otp";
+import {
   hashPassword,
   safeTokenEqual,
   signSessionToken,
@@ -293,6 +297,8 @@ describe("LangGraph pre and post tool hooks", () => {
       diet: "veg" as const,
       allergens: [],
       budget: 500,
+      phone: "+919876543210",
+      phoneVerified: true,
       isEval: false,
     };
 
@@ -456,5 +462,16 @@ describe("LangGraph pre and post tool hooks", () => {
     expect(() =>
       assertMcpScope(["mcp:read", "mcp:write"], "mcp:write")
     ).not.toThrow();
+  });
+
+  it("normalizes and validates mobile numbers strictly for delivery contact", () => {
+    expect(normalizeAndValidatePhone("98765 43210")).toBe("+919876543210");
+    expect(normalizeAndValidatePhone("09876543210")).toBe("+919876543210");
+    expect(normalizeAndValidatePhone("+91-98765-43210")).toBe("+919876543210");
+    expect(normalizeAndValidatePhone("+14155552671")).toBe("+14155552671");
+    expect(normalizeAndValidatePhone("1234567890")).toBeNull();
+    expect(normalizeAndValidatePhone("98765")).toBeNull();
+    expect(normalizeAndValidatePhone("not-a-phone")).toBeNull();
+    expect(formatMaskedPhone("+919876543210")).toBe("+91 ******3210");
   });
 });
