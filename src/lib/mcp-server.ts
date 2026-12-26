@@ -518,6 +518,14 @@ export function createTwiggyMcpServer(user: SafeUser): McpServer {
         eta_minutes: z.number(),
         placed_at: z.string(),
         cancelled_at: z.string().nullable(),
+        rating: z
+          .object({
+            food_rating: z.number(),
+            delivery_rating: z.number(),
+            review_text: z.string(),
+            created_at: z.string(),
+          })
+          .nullable(),
         items: z.array(
           z.object({
             dish_id: z.string(),
