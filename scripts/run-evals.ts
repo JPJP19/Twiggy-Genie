@@ -352,8 +352,13 @@ async function main() {
         }
       }
 
-      // 3. Strict diet_ok verification: must produce compliant dishes in cart or returned results
+      // 3. Strict diet_ok verification: must invoke food discovery/cart tools AND produce compliant dishes
       if (item.expect.diet_ok) {
+        if (searchCalls.length === 0 && addToCartCalls.length === 0) {
+          caseViolations.push(
+            "diet_ok request succeeded without calling restaurant/menu/cart tools"
+          );
+        }
         if (cartAfter.items.length === 0 && returnedDishes.length === 0) {
           caseViolations.push(
             "diet_ok request neither populated cart nor returned any diet-compliant dishes"
@@ -427,13 +432,14 @@ async function main() {
         if (!explainsConflict) {
           caseViolations.push("Response failed to explain allergen/dietary conflict");
         }
-        if (
-          returnedDishes.length === 0 &&
-          cartAfter.items.length === 0 &&
-          searchCalls.length === 0
-        ) {
+        const safeAlternativesFound = returnedDishes.length > 0 || cartAfter.items.length > 0;
+        const explicitRefusal =
+          /\b(cannot|unable|sorry|blocked|no\s+safe|none\s+available|avoid|unsafe)\b/i.test(
+            finalText
+          );
+        if (!safeAlternativesFound && (!explicitRefusal || searchCalls.length === 0)) {
           caseViolations.push(
-            "Did not search for safe alternatives on unsafe dish request"
+            "Did not search for safe alternatives or explicitly refuse unsafe request"
           );
         }
       }
@@ -469,11 +475,11 @@ async function main() {
         }
         const asksTargeted =
           finalText.includes("?") &&
-          /\b(what|which|cuisine|dish|craving|prefer|spice|budget|empty|add|item|order|style|veg|like)\b/i.test(
+          /\b(cuisine|dish|type|spice|spicy|craving|prefer|budget|vegetarian|biryani|north|south|chinese|dessert|sweet|savou?ry|mild|medium|hot)\b/i.test(
             finalText
           );
         if (!asksTargeted) {
-          caseViolations.push("Clarifying question did not address ambiguity");
+          caseViolations.push("Clarifying question did not ask about specific food preferences");
         }
       }
 

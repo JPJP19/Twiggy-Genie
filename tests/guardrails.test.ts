@@ -40,6 +40,7 @@ import { getRegionalLanguageForCity } from "@/lib/languages";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import {
   applyPostToolHook,
+  createLangGraphTools,
   isExplicitOrderConfirmation,
   isPostPreviewUserApproval,
   sanitizeToolArgs,
@@ -475,5 +476,33 @@ describe("LangGraph pre and post tool hooks", () => {
     expect(normalizeAndValidatePhone("not-a-phone")).toBeNull();
     expect(formatMaskedPhone("+919876543210")).toBe("+91 ******3210");
     expect(maskEmail("fef@gmail.com")).toBe("f**@gmail.com");
+  });
+
+  it("routes LangGraph tools through the MCP client/server pipeline with scope enforcement", async () => {
+    const readOnlyTools = createLangGraphTools({
+      id: "u_mcp_test",
+      email: null,
+      name: "MCP Test",
+      address: "15 Adyar Main Road",
+      city: "Chennai",
+      lat: 13.08,
+      lng: 80.27,
+      diet: "veg",
+      allergens: ["peanut"],
+      budget: 500,
+      phone: "+919876543210",
+      phoneVerified: true,
+      isEval: true,
+      scopes: ["mcp:read"],
+    });
+    const addTool = readOnlyTools.find((t) => t.name === "add_to_cart");
+    expect(addTool).toBeDefined();
+    const raw = await addTool!.invoke({ dish_id: "D0001", quantity: 1 });
+    const parsed = JSON.parse(String(raw)) as {
+      ok?: boolean;
+      error?: string;
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error).toBe("FORBIDDEN_SCOPE");
   });
 });

@@ -15,34 +15,21 @@ import {
   StateGraph,
 } from "@langchain/langgraph";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { dishes, orderPreviews } from "@/db/schema";
 import type { SafeUser } from "./auth";
-import {
-  addToCart,
-  approveHighValueQuote,
-  cancelOrder,
-  CommerceError,
-  getMenu,
-  placeOrder,
-  previewOrder,
-  searchRestaurants,
-  suggestSubstitutions,
-  trackOrder,
-  viewCart,
-} from "./commerce";
+import { CommerceError } from "./commerce";
 import { normalizeCity } from "./geo";
 import {
   extractChatExclusions,
   findAllergenConflicts,
   sanitizeRestaurantText,
 } from "./guardrails";
-
-function serializeResult(data: unknown): string {
-  return JSON.stringify(data);
-}
+import { createTwiggyMcpServer, TWIGGY_TOOL_DEFS } from "./mcp-server";
 
 function serializeError(err: unknown): string {
   if (err instanceof CommerceError) {
@@ -118,237 +105,90 @@ export function isPostPreviewUserApproval(params: {
   return true;
 }
 
+/**
+ * Creates LangGraph tools backed by an in-process MCP Client <-> McpServer pair
+ * over InMemoryTransport so Genie uses the exact same tool contracts, Zod
+ * input/output schemas, and scope assertions as external MCP clients.
+ */
 export function createLangGraphTools(user: SafeUser) {
-  return [
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(await searchRestaurants(user, args));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "search_restaurants",
-        description:
-          "Search Twiggy restaurants and matching safe dishes by city, cuisine, dish keyword, price, spice level, rating, and delivery ETA.",
-        schema: z.object({
-          query: z.string().optional().describe("Restaurant name, cuisine, or dish keyword"),
-          city: z.string().optional().describe("City name (defaults to user profile city)"),
-          cuisine: z.string().optional().describe("Cuisine filter"),
-          veg_only: z.boolean().optional().describe("Filter strictly to veg dishes"),
-          nonveg_only: z.boolean().optional().describe("Filter strictly to non-veg dishes (when user diet is nonveg)"),
-          jain_only: z.boolean().optional().describe("Filter strictly to Jain-friendly dishes"),
-          max_price: z.number().optional().describe("Maximum dish price in INR"),
-          price_band: z.number().int().min(1).max(4).optional().describe("Maximum restaurant price band (1 to 4)"),
-          min_rating: z.number().optional().describe("Minimum restaurant rating"),
-          max_eta_minutes: z.number().optional().describe("Maximum delivery ETA in minutes"),
-          spice_level: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
-          max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5 mild to extra spicy)"),
-          open_only: z.boolean().optional().describe("Only include open restaurants"),
-          exclude_allergens: z
-            .array(z.string())
-            .optional()
-            .describe("Additional allergens or ingredients to exclude (e.g. ['chicken', 'peanut'])"),
-          limit: z.number().int().min(1).max(30).optional().describe("Max restaurants to return"),
-          offset: z.number().int().min(0).optional().describe("Pagination offset"),
-        }),
-      }
-    ),
+  let clientPromise: Promise<Client> | null = null;
 
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(await suggestSubstitutions(user, args));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "suggest_substitutions",
-        description:
-          "Find safe alternative dishes matching the user's diet, allergens, price range, and prep time when an item is unavailable or conflicts with restrictions.",
-        schema: z.object({
-          dish_id: z.string().optional().describe("Original dish ID if known"),
-          dish_name: z.string().optional().describe("Original dish name requested"),
-          restaurant_id: z.string().optional().describe("Preferred restaurant ID"),
-          max_price: z.number().optional().describe("Maximum price cap in INR"),
-          reason: z.string().optional().describe("Reason for substitution"),
-          exclude_allergens: z
-            .array(z.string())
-            .optional()
-            .describe("Additional allergens or ingredients to exclude"),
-        }),
-      }
-    ),
+  function getConnectedMcpClient(): Promise<Client> {
+    if (!clientPromise) {
+      clientPromise = (async () => {
+        const mcpUser: SafeUser = {
+          ...user,
+          scopes:
+            Array.isArray(user.scopes) && user.scopes.length > 0
+              ? user.scopes
+              : ["mcp:read", "mcp:write"],
+        };
+        const server = createTwiggyMcpServer(mcpUser, {
+          requireExplicitUserConsent: true,
+        });
+        const client = new Client({
+          name: "twiggy-genie-langgraph",
+          version: "1.1.0",
+        });
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        await Promise.all([
+          server.connect(serverTransport),
+          client.connect(clientTransport),
+        ]);
+        return client;
+      })();
+    }
+    return clientPromise;
+  }
 
-    tool(
-      async (args) => {
+  async function invokeMcpTool(
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<string> {
+    try {
+      const client = await getConnectedMcpClient();
+      const res = await client.callTool({
+        name: toolName,
+        arguments: args,
+      });
+      const content = Array.isArray(res.content)
+        ? (res.content as { type: string; text?: string }[])
+        : [];
+      const text = content.find((c) => c.type === "text")?.text ?? "{}";
+      if (res.isError) {
         try {
-          return serializeResult(
-            await getMenu(user, args.restaurant_id, {
-              query: args.query,
-              max_price: args.max_price,
-              max_spice: args.max_spice,
-              min_spice: args.min_spice,
-              exclude_allergens: args.exclude_allergens,
-            })
-          );
-        } catch (err) {
-          return serializeError(err);
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          return JSON.stringify({ ok: false, ...parsed });
+        } catch {
+          return JSON.stringify({
+            ok: false,
+            error: "MCP_TOOL_ERROR",
+            message: text || `Tool ${toolName} returned an error.`,
+          });
         }
-      },
-      {
-        name: "get_menu",
-        description:
-          "Fetch a restaurant's menu strictly filtered for the user's dietary and allergen profile.",
-        schema: z.object({
-          restaurant_id: z.string().min(1).describe("Restaurant ID (e.g. R001) or exact name"),
-          query: z.string().optional().describe("Dish keyword"),
-          max_price: z.number().optional().describe("Maximum dish price in INR"),
-          max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level (0 = non-spicy, 1-5)"),
-          min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level (0 = non-spicy, 1-5)"),
-          exclude_allergens: z
-            .array(z.string())
-            .optional()
-            .describe("Additional allergens or ingredients to exclude"),
-        }),
       }
-    ),
+      return text;
+    } catch (err) {
+      return serializeError(err);
+    }
+  }
 
+  return (
+    Object.entries(TWIGGY_TOOL_DEFS) as [
+      keyof typeof TWIGGY_TOOL_DEFS,
+      (typeof TWIGGY_TOOL_DEFS)[keyof typeof TWIGGY_TOOL_DEFS],
+    ][]
+  ).map(([name, def]) =>
     tool(
-      async (args) => {
-        try {
-          return serializeResult(await addToCart(user, args));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
+      async (args) => invokeMcpTool(name, (args ?? {}) as Record<string, unknown>),
       {
-        name: "add_to_cart",
-        description:
-          "Add, update, swap, or remove a dish in the user's cart. Enforces allergen, diet, and open-restaurant rules.",
-        schema: z.object({
-          dish_id: z.string().min(1).describe("Dish ID (e.g. D0001)"),
-          quantity: z.number().int().min(0).max(50).optional().describe("Quantity (0 with mode='set' removes item)"),
-          mode: z.enum(["add", "set"]).optional().describe("'add' increments; 'set' sets exact quantity"),
-          replace_dish_id: z.string().optional().describe("Dish ID to remove while adding this dish"),
-          clear_existing: z.boolean().optional().describe("Clear existing cart before adding"),
-        }),
+        name,
+        description: def.description,
+        schema: z.object(def.inputSchema),
       }
-    ),
-
-    tool(
-      async () => {
-        try {
-          return serializeResult(await viewCart(user));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "view_cart",
-        description: "Inspect the user's current cart items, total, ETA, and budget flags.",
-        schema: z.object({}),
-      }
-    ),
-
-    tool(
-      async () => {
-        try {
-          return serializeResult(await previewOrder(user));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "preview_order",
-        description:
-          "Validate the cart and generate a short-lived confirmation_id required by place_order.",
-        schema: z.object({}),
-      }
-    ),
-
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(
-            await approveHighValueQuote(
-              user,
-              args.confirmation_id,
-              args.expected_total
-            )
-          );
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "approve_high_value_quote",
-        description:
-          "Record server-verified consent for a quote exceeding ₹2,000 ONLY after the user explicitly approves the exact ₹ total.",
-        schema: z.object({
-          confirmation_id: z.string().min(1).describe("Quote confirmation ID from preview_order"),
-          expected_total: z.number().min(1).describe("Exact total_amount in INR approved by the user"),
-        }),
-      }
-    ),
-
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(
-            await placeOrder(user, { ...args, require_user_consent: true })
-          );
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "place_order",
-        description:
-          "Place an order ONLY after showing preview_order summary and receiving explicit user confirmation. Orders above ₹2,000 require calling approve_high_value_quote first.",
-        schema: z.object({
-          confirmation_id: z.string().min(1).describe("Confirmation ID from preview_order"),
-          high_value_confirmed: z.boolean().optional(),
-        }),
-      }
-    ),
-
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(await trackOrder(user, args.order_id));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "track_order",
-        description: "Track live simulated order status and timeline.",
-        schema: z.object({
-          order_id: z.string().optional().describe("Order ID (defaults to latest order)"),
-        }),
-      }
-    ),
-
-    tool(
-      async (args) => {
-        try {
-          return serializeResult(await cancelOrder(user, args.order_id));
-        } catch (err) {
-          return serializeError(err);
-        }
-      },
-      {
-        name: "cancel_order",
-        description: "Cancel an active order that has not been delivered yet.",
-        schema: z.object({
-          order_id: z.string().min(1).describe("Order ID to cancel"),
-        }),
-      }
-    ),
-  ];
+    )
+  );
 }
 
 const GenieGraphState = Annotation.Root({

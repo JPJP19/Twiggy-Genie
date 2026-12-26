@@ -34,6 +34,7 @@ interface DishResult {
   eta_minutes: number;
   rating: number;
   safe_for_user?: boolean;
+  declared_allergens_clear?: boolean;
   food_safety?: FoodSafetyProfile;
 }
 
@@ -278,10 +279,14 @@ export function InteractiveToolCards({
     const qtyInCart = cartQtyMap.get(dish.id) ?? 0;
     const isJustAdded = justAddedIds[dish.id];
     const safetyOpen = Boolean(openSafetyIds[dish.id]);
+    const blockedInCatalogue =
+      dish.declared_allergens_clear !== undefined
+        ? !dish.declared_allergens_clear
+        : dish.safe_for_user === false;
     const disabled =
       !restaurant.is_open ||
       busyId === dish.id ||
-      dish.safe_for_user === false;
+      blockedInCatalogue;
     const imgUrl = getDishImageUrl(dish.name, restaurant.cuisine);
     const vStatus = dish.food_safety?.verification_status;
 

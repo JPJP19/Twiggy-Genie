@@ -467,6 +467,12 @@ export async function getMenu(
       now
     );
 
+    const safety = buildFoodSafetyProfile(d, user.allergens);
+    const hasDeclaredAllergens = user.allergens.length > 0;
+    const isVerifiedSafe = hasDeclaredAllergens
+      ? safety.verification_status === "VERIFIED"
+      : true;
+
     items.push({
       id: d.id,
       name: d.name,
@@ -478,9 +484,11 @@ export async function getMenu(
       prep_minutes: d.prepMinutes,
       eta_minutes: eta.etaMinutes,
       rating: d.rating,
-      safe_for_user: true,
+      safe_for_user: isVerifiedSafe,
+      declared_allergens_clear: true,
+      allergen_verification_status: safety.verification_status,
       blocked_reasons: [] as string[],
-      food_safety: buildFoodSafetyProfile(d, user.allergens),
+      food_safety: safety,
     });
   }
 
@@ -855,7 +863,9 @@ export async function viewCart(user: SafeUser) {
       ...calculateOrderFees(0),
       eta_minutes: 0,
       user_budget: user.budget,
+      budget_policy: "advisory" as const,
       over_budget: false,
+      budget_warning: null as string | null,
       requires_high_value_confirm: false,
     };
   }
@@ -904,7 +914,12 @@ export async function viewCart(user: SafeUser) {
     ...fees,
     eta_minutes: eta.etaMinutes,
     user_budget: user.budget,
+    budget_policy: "advisory" as const,
     over_budget: fees.total_amount > user.budget,
+    budget_warning:
+      fees.total_amount > user.budget
+        ? `Cart total ₹${fees.total_amount} exceeds your advisory budget of ₹${user.budget}.`
+        : null,
     requires_high_value_confirm: requiresHighValueConfirmation(
       fees.total_amount
     ),
@@ -1019,6 +1034,10 @@ export async function previewOrder(user: SafeUser) {
     total_amount: cart.total_amount,
     eta_minutes: cart.eta_minutes,
     delivery_address: user.address,
+    user_budget: user.budget,
+    budget_policy: "advisory" as const,
+    over_budget: cart.over_budget,
+    budget_warning: cart.budget_warning,
     requires_high_value_confirm: needsHighValue,
     high_value_notice: needsHighValue
       ? `Order total ₹${cart.total_amount} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Server-verified approval (approve_high_value_quote) is required before placing this order.`

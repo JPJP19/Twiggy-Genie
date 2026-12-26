@@ -2,13 +2,14 @@
 
 ## System Overview
 
-Twiggy Genie runs as a unified Next.js App Router deployment backed by PostgreSQL (via Drizzle ORM) so web chat, REST endpoints, and the remote MCP server share identical business logic and code-level guardrails.
+Twiggy Genie runs as a unified Next.js App Router deployment backed by PostgreSQL (via Drizzle ORM) so web chat (acting as an in-process MCP client over `InMemoryTransport`), REST endpoints, and the remote Streamable HTTP MCP server share identical MCP contracts, business logic, and code-level guardrails.
 
 ```mermaid
 flowchart LR
-  Client["External MCP Client (Claude / Cursor / Inspector)"] -->|"POST /mcp (Bearer Token)"| MCP["MCP Server (/mcp)"]
+  Client["External MCP Client (Claude / Cursor / Inspector)"] -->|"POST /mcp (Bearer Token)"| MCP["MCP Server (createTwiggyMcpServer)"]
   Browser["Genie Web App + Group UI"] -->|"Cookie Session"| WebAPI["Commerce & Chat APIs (/api/*)"]
-  WebAPI -->|"LangGraph + Gemini 3.5 Flash Lite"| Domain["Shared Commerce & Guardrails (src/lib/commerce.ts)"]
+  WebAPI -->|"LangGraph + InMemoryTransport MCP Client"| MCP
+  WebAPI --> Domain["Shared Commerce & Guardrails (src/lib/commerce.ts)"]
   MCP --> Domain
   Domain --> DB[("PostgreSQL (Neon)")]
 ```
@@ -51,5 +52,7 @@ Several restaurant descriptions in `twiggy_genie_v1/restaurants.json` contain em
 ### 5. Stateless Serverless Simulator & Demo Disclaimers
 
 - **Order tracking:** Because Vercel serverless functions do not run persistent background workers, order progression (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`) is computed deterministically from `now - placed_at` inside `computeSimulatedStatus`. Both `track_order` and the SSE endpoint (`/api/orders/[id]/stream`) persist state transitions on read/poll until `DELIVERED` or `CANCELLED`.
-- **Food safety metadata:** Dishes carry `verification_status: "UNVERIFIED"` when populated from the supplied dataset, accurately reflecting that no restaurant verification or ingredient-audit records exist in the dataset.
-- **Coordinates & ETA:** `geocodeAddress` uses curated city locality coordinates plus deterministic offsets (not a live geocoding service), and `calculateEtaMinutes` returns heuristic travel estimates.
+- **Food safety metadata:** Dishes carry `verification_status: "UNVERIFIED"` when populated from the supplied dataset (`safe_for_user: false` whenever a user declares allergens on unverified items, with `declared_allergens_clear: true` tracked separately), accurately reflecting that no restaurant verification or ingredient-audit records exist in the dataset.
+- **Budget policy:** User profile `budget` is advisory (`budget_policy: "advisory"`, flagging `over_budget: true` and post-tool warnings rather than blocking checkout), while hard per-query `max_price` filters and separate server-verified high-value consent above ₹2,000 are enforced in code.
+- **Suggestions & weather:** Time-of-day prompts follow IST meal windows, while `/api/suggestions` fetches live conditions from Open-Meteo (`api.open-meteo.com`, 15-minute city cache) mapped to cuisine suggestions and omits the weather chip if unreachable.
+- **Coordinates & ETA:** `geocodeAddress` uses curated city locality coordinates plus deterministic offsets (not a live geocoding service), and `calculateEtaMinutes` returns heuristic road-distance + peak-hour travel estimates.
