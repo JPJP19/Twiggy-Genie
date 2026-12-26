@@ -122,7 +122,7 @@ export function DeliveryChatPanel({
       >
         <span className="inline-flex items-center gap-1.5">
           <MessageCircle className="h-3.5 w-3.5 text-[#E85A1B]" />
-          Chat with Delivery Partner
+          Chat with Delivery Partner (Simulated)
           {status === "OUT_FOR_DELIVERY" && (
             <span className="rounded-full bg-[#FFF2EB] px-2 py-0.5 text-[10px] font-bold text-[#C9460E]">
               Live
@@ -145,8 +145,17 @@ export function DeliveryChatPanel({
             {verifiedFlag && displayPhone ? (
               <span className="inline-flex items-center gap-1 font-semibold text-[#1B4D3E]">
                 <CheckCircle2 className="h-3 w-3" />
-                Call contact: {displayPhone}
+                Verified SMS contact: {displayPhone}
               </span>
+            ) : displayPhone ? (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="inline-flex items-center gap-1 font-semibold text-amber-800 hover:underline"
+              >
+                <Phone className="h-3 w-3" />
+                Contact (Unverified): {displayPhone}
+              </button>
             ) : (
               <button
                 type="button"
@@ -154,7 +163,7 @@ export function DeliveryChatPanel({
                 className="inline-flex items-center gap-1 font-semibold text-[#C9460E] hover:underline"
               >
                 <Phone className="h-3 w-3" />
-                Add &amp; verify phone in Profile
+                Add mobile number in Profile
               </button>
             )}
           </div>

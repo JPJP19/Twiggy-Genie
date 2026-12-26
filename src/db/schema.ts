@@ -152,6 +152,26 @@ export const cartItems = pgTable(
   ]
 );
 
+export const allergenRiskAcknowledgements = pgTable(
+  "allergen_risk_acknowledgements",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    dishId: text("dish_id")
+      .notNull()
+      .references(() => dishes.id, { onDelete: "cascade" }),
+    allergensDigest: text("allergens_digest").notNull(),
+    warningSnapshot: text("warning_snapshot").notNull(),
+    acknowledgedAt: timestamp("acknowledged_at").defaultNow().notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (table) => [
+    index("allergen_ack_user_dish_idx").on(table.userId, table.dishId),
+  ]
+);
+
 export const orderPreviews = pgTable(
   "order_previews",
   {
@@ -302,6 +322,7 @@ export interface SplitShareItem {
   amount: number;
   paid: boolean;
   paidAt: string | null;
+  isHost?: boolean;
 }
 
 export const rateLimits = pgTable("rate_limits", {

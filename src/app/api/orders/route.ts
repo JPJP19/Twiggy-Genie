@@ -6,7 +6,6 @@ import {
   getUserPreferenceMemory,
   listUserOrders,
   placeOrder,
-  recordOrderQuoteConsent,
 } from "@/lib/commerce";
 
 const placeOrderSchema = z.object({
@@ -44,13 +43,8 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    const isSessionAuth = !req.headers.get("authorization");
-    if (isSessionAuth) {
-      await recordOrderQuoteConsent(user.id, parsed.data.confirmation_id);
-    }
     const order = await placeOrder(user, {
       ...parsed.data,
-      require_user_consent: isSessionAuth,
     });
     return NextResponse.json(order, { status: 201 });
   } catch (err) {

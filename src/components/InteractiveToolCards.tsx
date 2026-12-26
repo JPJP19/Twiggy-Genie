@@ -35,6 +35,7 @@ interface DishResult {
   rating: number;
   safe_for_user?: boolean;
   declared_allergens_clear?: boolean;
+  allergy_warning?: string | null;
   food_safety?: FoodSafetyProfile;
 }
 
@@ -74,6 +75,7 @@ interface PreviewResult {
   total_amount: number;
   eta_minutes: number;
   delivery_address: string;
+  allergy_warnings?: string[];
   requires_high_value_confirm: boolean;
   high_value_notice: string | null;
 }
@@ -140,6 +142,13 @@ export function InteractiveToolCards({
   const [justAddedIds, setJustAddedIds] = useState<Record<string, boolean>>({});
   const [openSafetyIds, setOpenSafetyIds] = useState<Record<string, boolean>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingAck, setPendingAck] = useState<{
+    dishId: string;
+    restaurantId?: string;
+    quantity?: number;
+    mode: "add" | "set";
+    message: string;
+  } | null>(null);
   const [highValueChecks, setHighValueChecks] = useState<Record<string, boolean>>({});
   const [placingId, setPlacingId] = useState<string | null>(null);
   const [placedFromPreview, setPlacedFromPreview] = useState<
@@ -169,10 +178,37 @@ export function InteractiveToolCards({
     cart.items.map((item) => [item.dish_id, item.quantity])
   );
 
-  async function handleAddDish(dishId: string, restaurantId?: string) {
+  async function handleAddDish(
+    dishId: string,
+    restaurantId?: string,
+    acknowledgeUnverifiedRisk = false
+  ) {
     setBusyId(dishId);
     setActionError(null);
+    if (acknowledgeUnverifiedRisk) {
+      setPendingAck(null);
+    }
     try {
+      let acknowledgementId: string | undefined;
+      if (acknowledgeUnverifiedRisk) {
+        const ackRes = await fetch("/api/allergen-ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dish_id: dishId,
+            expected_warning: pendingAck?.message,
+          }),
+        });
+        const ackData = await ackRes.json().catch(() => ({}));
+        if (!ackRes.ok) {
+          setActionError(
+            ackData.message || ackData.error || "Could not record allergen risk consent."
+          );
+          return;
+        }
+        acknowledgementId = ackData.acknowledgement_id;
+      }
+
       const clearExisting =
         Boolean(cart.restaurant) &&
         Boolean(restaurantId) &&
@@ -185,13 +221,27 @@ export function InteractiveToolCards({
           dish_id: dishId,
           quantity: 1,
           clear_existing: clearExisting,
+          acknowledgement_id: acknowledgementId,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.error === "UNVERIFIED_CROSS_CONTACT_ACK_REQUIRED") {
+          setPendingAck({
+            dishId,
+            restaurantId,
+            mode: "add",
+            message:
+              data.warning_snapshot ||
+              data.message ||
+              "Cross-contamination and ingredient data for this dish are unverified. Acknowledge risk to add anyway?",
+          });
+          return;
+        }
         setActionError(data.message || "Could not add dish.");
         return;
       }
+      setPendingAck(null);
       onCartUpdated(data);
       setJustAddedIds((prev) => ({ ...prev, [dishId]: true }));
       setTimeout(() => {
@@ -202,10 +252,37 @@ export function InteractiveToolCards({
     }
   }
 
-  async function handleSetQty(dishId: string, quantity: number) {
+  async function handleSetQty(
+    dishId: string,
+    quantity: number,
+    acknowledgeUnverifiedRisk = false
+  ) {
     setBusyId(dishId);
     setActionError(null);
+    if (acknowledgeUnverifiedRisk) {
+      setPendingAck(null);
+    }
     try {
+      let acknowledgementId: string | undefined;
+      if (acknowledgeUnverifiedRisk) {
+        const ackRes = await fetch("/api/allergen-ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dish_id: dishId,
+            expected_warning: pendingAck?.message,
+          }),
+        });
+        const ackData = await ackRes.json().catch(() => ({}));
+        if (!ackRes.ok) {
+          setActionError(
+            ackData.message || ackData.error || "Could not record allergen risk consent."
+          );
+          return;
+        }
+        acknowledgementId = ackData.acknowledgement_id;
+      }
+
       const res = await fetch("/api/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -213,13 +290,27 @@ export function InteractiveToolCards({
           dish_id: dishId,
           quantity: Math.max(0, quantity),
           mode: "set",
+          acknowledgement_id: acknowledgementId,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.error === "UNVERIFIED_CROSS_CONTACT_ACK_REQUIRED") {
+          setPendingAck({
+            dishId,
+            quantity: Math.max(0, quantity),
+            mode: "set",
+            message:
+              data.warning_snapshot ||
+              data.message ||
+              "Cross-contamination and ingredient data for this dish are unverified. Acknowledge risk to update quantity?",
+          });
+          return;
+        }
         setActionError(data.message || "Could not update quantity.");
         return;
       }
+      setPendingAck(null);
       onCartUpdated(data);
     } finally {
       setBusyId(null);
@@ -230,6 +321,20 @@ export function InteractiveToolCards({
     setPlacingId(preview.confirmation_id);
     setActionError(null);
     try {
+      const confirmRes = await fetch(
+        `/api/orders/preview/${encodeURIComponent(preview.confirmation_id)}/confirm`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_total: preview.total_amount }),
+        }
+      );
+      if (!confirmRes.ok) {
+        const d = await confirmRes.json().catch(() => ({}));
+        setActionError(d.message || "Could not record quote confirmation.");
+        return;
+      }
+
       if (preview.requires_high_value_confirm) {
         if (!highValueChecks[preview.confirmation_id]) {
           setActionError("Please confirm the high-value total above ₹2,000.");
@@ -365,6 +470,11 @@ export function InteractiveToolCards({
                   Contains: {dish.allergens.join(", ")}
                 </div>
               )}
+              {dish.allergy_warning && (
+                <div className="mt-1 text-[10px] font-medium text-rose-700">
+                  {dish.allergy_warning}
+                </div>
+              )}
             </div>
           </div>
 
@@ -423,6 +533,33 @@ export function InteractiveToolCards({
             )}
           </div>
         </div>
+
+        {pendingAck && pendingAck.dishId === dish.id && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-2">
+            <p className="font-medium leading-snug">{pendingAck.message}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyId === dish.id}
+                onClick={() =>
+                  pendingAck.mode === "set" && typeof pendingAck.quantity === "number"
+                    ? handleSetQty(dish.id, pendingAck.quantity, true)
+                    : handleAddDish(dish.id, pendingAck.restaurantId, true)
+                }
+                className="rounded-lg bg-amber-800 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-900"
+              >
+                Acknowledge Risk &amp; Add
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingAck(null)}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {safetyOpen && dish.food_safety && (
           <div className="rounded-xl border border-[#EADFD0] bg-[#FAF6F0] p-2.5 text-[11px] text-[#44403C] space-y-1">

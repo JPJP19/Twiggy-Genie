@@ -41,7 +41,7 @@ export function ProfileModal({
   const [allergens, setAllergens] = useState<string[]>(user.allergens);
   const [budget, setBudget] = useState(user.budget);
   const [saving, setSaving] = useState(false);
-  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [smsSent, setSmsSent] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [otpBusy, setOtpBusy] = useState(false);
   const [otpMessage, setOtpMessage] = useState<string | null>(null);
@@ -95,21 +95,22 @@ export function ProfileModal({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Could not send verification code.");
+        setSmsSent(false);
+        setError(data.error || "Could not send SMS verification code.");
         return;
       }
-      setOtpChallengeId(data.challenge_id);
+      setSmsSent(true);
       setOtpCode("");
       setOtpMessage(data.message);
     } catch {
-      setError("Network error while sending code.");
+      setError("Network error while sending SMS code.");
     } finally {
       setOtpBusy(false);
     }
   }
 
   async function handleConfirmPhoneOtp() {
-    if (!otpChallengeId) return;
+    if (!smsSent) return;
     setError(null);
     setOtpBusy(true);
     try {
@@ -118,23 +119,23 @@ export function ProfileModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "verify",
-          challenge_id: otpChallengeId,
+          phone: phone.trim(),
           otp: otpCode.trim(),
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Invalid verification code.");
+        setError(data.error || "Invalid SMS verification code.");
         return;
       }
       setPhone(data.user.phone ?? phone);
       setPhoneVerified(Boolean(data.user.phoneVerified));
-      setOtpChallengeId(null);
+      setSmsSent(false);
       setOtpCode("");
-      setOtpMessage("Mobile number confirmed for delivery partner contact.");
+      setOtpMessage("Mobile number verified via SMS OTP.");
       onSaved(data.user);
     } catch {
-      setError("Network error while verifying code.");
+      setError("Network error while verifying SMS code.");
     } finally {
       setOtpBusy(false);
     }
@@ -236,11 +237,11 @@ export function ProfileModal({
               {phoneVerified && phone.trim() === (user.phone ?? "") ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#EAF3EF] px-2 py-0.5 text-[10px] font-bold text-[#1B4D3E]">
                   <CheckCircle2 className="h-3 w-3" />
-                  Verified
+                  Verified via SMS
                 </span>
               ) : (
                 <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                  Needs OTP confirmation
+                  Unverified (SMS OTP required)
                 </span>
               )}
             </div>
@@ -268,30 +269,30 @@ export function ProfileModal({
                     onClick={handleSendPhoneOtp}
                     className="shrink-0 rounded-xl border border-[#1B4D3E] bg-[#EAF3EF] px-3 py-2 text-xs font-bold text-[#1B4D3E] hover:bg-[#DDECE5] disabled:opacity-50 transition-colors"
                   >
-                    {otpBusy ? "Sending..." : "Verify via Email OTP"}
+                    {otpBusy ? "Sending..." : "Verify via SMS OTP"}
                   </button>
                 )}
             </div>
-            {otpChallengeId && (
+            {smsSent && (
               <div className="mt-2 rounded-xl border border-[#C8DDD4] bg-[#F4F9F6] p-2.5 space-y-2">
                 <p className="text-[11px] text-[#1B4D3E]">
-                  {otpMessage || "Enter the 6-digit code sent to your email."}
+                  {otpMessage || "Enter the SMS verification code sent to your phone."}
                 </p>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     inputMode="numeric"
-                    maxLength={6}
+                    maxLength={8}
                     value={otpCode}
                     onChange={(e) =>
-                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 8))
                     }
-                    placeholder="6-digit OTP"
+                    placeholder="SMS OTP"
                     className="flex-1 rounded-lg border border-[#C8DDD4] bg-white px-2.5 py-1.5 font-mono text-xs font-bold tracking-widest text-[#1C1917] focus:border-[#1B4D3E] focus:outline-none"
                   />
                   <button
                     type="button"
-                    disabled={otpBusy || otpCode.length !== 6}
+                    disabled={otpBusy || otpCode.length < 4}
                     onClick={handleConfirmPhoneOtp}
                     className="rounded-lg bg-[#1B4D3E] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
                   >
@@ -300,7 +301,7 @@ export function ProfileModal({
                 </div>
               </div>
             )}
-            {!otpChallengeId && otpMessage && (
+            {!smsSent && otpMessage && (
               <p className="mt-1.5 text-[11px] font-medium text-[#1B4D3E]">
                 {otpMessage}
               </p>

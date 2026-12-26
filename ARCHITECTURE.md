@@ -25,8 +25,9 @@ Prompt instructions alone cannot prevent an LLM from hallucinating confirmation 
 - `user_id`: bound strictly to the authenticated user
 - `delivery_address`: snapshot of the user's delivery address at quote time
 - `items_snapshot` & fee breakdown (`subtotal`, `delivery_fee`, `platform_fee`, `gst_amount`, `discount_amount`, `total_amount`)
-- `cart_hash`: SHA-256 digest of `(dish_id, quantity)`, total payable, and delivery address
-- `requires_high_value_confirm` & `high_value_approved_at`: orders above ₹2,000 require a separate server-verified approval (`approve_high_value_quote`) bound to the exact quote and amount
+- `cart_hash`: SHA-256 digest of `user_id`, `restaurant_id`, `city`, `delivery_address`, `diet`, sorted normalized `allergens`, canonical cart items (`dish_id`, `quantity`, `unit_price`, `line_total`), and full fee breakdown
+- `user_confirmed_at`: explicit human quote confirmation timestamp recorded via out-of-band `mcp:consent` (browser session `/orders/approve/[id]` or `CartSidebar`, or Genie's post-preview turn-validated consent bridge)
+- `requires_high_value_confirm`, `high_value_approved_at` & `high_value_approved_amount`: orders above ₹2,000 require a separate server-verified approval (`approve_high_value_quote` / `POST /api/orders/preview/[id]/approve`) bound to `mcp:consent` and the exact payable quote amount
 - `used` & `expires_at`: single-use flag claimed atomically inside `place_order`'s DB transaction (10-minute TTL)
 
 `place_order` atomically claims `used = true WHERE used = false`, re-validates live cart contents, diet, allergens, address match, and restaurant open status inside the same transaction.
@@ -40,7 +41,7 @@ Prompt instructions alone cannot prevent an LLM from hallucinating confirmation 
 ### 3. LangGraph Pre-Tool & Post-Tool Hooks
 
 Genie runs on an explicit LangGraph `StateGraph` (`agent -> pre_tool_hook -> tools -> post_tool_hook -> agent`):
-- **Pre-Tool Hook (`pre_tool_hook`)**: Sanitizes incoming tool arguments (`sanitizeToolArgs`), normalizes city aliases and bounds (`limit`, `quantity`), blocks `place_order` if `preview_order` was invoked in the same turn, requires explicit deterministic affirmative confirmation (`isExplicitOrderConfirmation`) recorded into `order_previews.user_confirmed_at` for ordinary orders, and blocks `> ₹2,000` orders lacking `approve_high_value_quote` server consent.
+- **Pre-Tool Hook (`pre_tool_hook`)**: Sanitizes incoming tool arguments (`sanitizeToolArgs`), normalizes city aliases and bounds (`limit`, `quantity`), enforces explicit user risk acknowledgement (`isExplicitUnverifiedRiskAck`) before permitting `acknowledge_unverified_risk=true` for allergic users, blocks `place_order`, `confirm_order_quote`, and `approve_high_value_quote` in the same turn as `preview_order`, requires a new human affirmative message strictly after preview (`isPostPreviewUserApproval`) before issuing consent via the gated `mcp:consent` bridge, and blocks `> ₹2,000` orders lacking `approve_high_value_quote` server consent.
 - **Post-Tool Hook (`post_tool_hook`)**: Re-sanitizes restaurant/menu descriptions after retrieval (`applyPostToolHook`), marks same-turn preview state, and attaches `_post_hook_notices` for `> ₹2,000` or over-budget carts.
 
 ### 4. Prompt Injection Defense
@@ -56,3 +57,17 @@ Several restaurant descriptions in `twiggy_genie_v1/restaurants.json` contain em
 - **Budget policy:** User profile `budget` is advisory (`budget_policy: "advisory"`, flagging `over_budget: true` and post-tool warnings rather than blocking checkout), while hard per-query `max_price` filters and separate server-verified high-value consent above ₹2,000 are enforced in code.
 - **Suggestions & weather:** Time-of-day prompts follow IST meal windows, while `/api/suggestions` fetches live conditions from Open-Meteo (`api.open-meteo.com`, 15-minute city cache) mapped to cuisine suggestions and omits the weather chip if unreachable.
 - **Coordinates & ETA:** `geocodeAddress` uses curated city locality coordinates plus deterministic offsets (not a live geocoding service), and `calculateEtaMinutes` returns heuristic road-distance + peak-hour travel estimates.
+
+## Data Model (PostgreSQL / Drizzle)
+
+- **Identity & Auth:** `users` (profile, city, coordinates, diet, allergens, advisory budget, email/phone verification flags), `user_addresses` (multiple saved delivery addresses per account), `api_tokens` (SHA-256 hashed scoped bearer tokens: `mcp:read`, `mcp:write`, `mcp:consent`), `auth_otp_challenges` (hashed email OTP challenges with expiry and attempt limits), `rate_limits` (durable PostgreSQL sliding-window counters).
+- **Catalogue:** `restaurants` (120 venues across 6 cities with `is_open` and `open_hours`) and `dishes` (3,000 items with `veg_type`, `jain_friendly`, `spice_level` 0–5, `allergens`, `may_contain_allergens`, `shared_equipment`, and `allergen_verified_by` null by default).
+- **Cart, Quotes & Orders:** `cart_items` (per-user transactional cart), `order_previews` (immutable address/profile/item/fee-hashed quotes with `user_confirmed_at` and `high_value_approved_at`), `orders` & `order_items`, `order_ratings`, and `delivery_chat_messages`.
+- **Social & Conversations:** `group_orders` & `group_order_items` (host-controlled group bags with signed `participant_token` identity, strict diet/allergen/budget locks, and atomic `OPEN -> IMPORTED` import), `split_links` (server-side idempotent bill shares totaling exact `total_amount`), and `conversations` (server-authoritative persistent chat transcripts per user).
+
+## Trade-Offs
+
+- **Unified Next.js + In-Process MCP vs. Microservices:** Single deployment simplifies transactional integrity (`users -> order_previews -> cart_items -> orders` row locks) and guarantees identical safety logic for web chat and `/mcp`, at the cost of coupling UI deploys with MCP deploys and avoiding long-lived background workers on Vercel serverless functions.
+- **Out-of-Band `mcp:consent` Separation vs. Single Write Token:** Restricting standard MCP agent tokens to `["mcp:read", "mcp:write"]` prevents external AI clients from self-confirming quotes (`confirm_order_quote` / `approve_high_value_quote` require `mcp:consent` via browser `/orders/approve/[id]`, Cart UI, or Genie's post-preview turn-verified hook), adding one explicit human step in external MCP flows in exchange for verifiable consent.
+- **Strict Unverified Cross-Contact Gate vs. Frictionless One-Click Add:** Because the supplied dataset lacks restaurant-verified ingredient audits (`allergen_verified_by = null`), requiring explicit `acknowledge_unverified_risk=true` before adding dishes for allergic users adds one confirmation click/turn instead of falsely promising allergy safety.
+- **SQL Filtering + Heuristic Geo vs. External Maps/Search:** PostgreSQL indexed filtering (`is_open`, `diet`, `max_price`, `spice`) and locality coordinates avoid external API keys/latency while keeping hard dietary/allergen decisions deterministic.

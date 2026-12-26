@@ -11,6 +11,7 @@ import {
 } from "@/db/schema";
 import { resolveUserFromRequest } from "@/lib/auth";
 import {
+  allocateFeeShares,
   calculateOrderFees,
   CommerceError,
   isRestaurantOpenForOrdering,
@@ -117,6 +118,28 @@ export async function POST(
             400
           );
         }
+        if (!isDietCompatible(user.diet, dish)) {
+          throw new CommerceError(
+            "HOST_DIET_VIOLATION",
+            `Item "${dish.name}" added by ${item.contributorName} violates the host's ${user.diet} diet.`,
+            400
+          );
+        }
+        const hostConflicts = findAllergenConflicts(
+          user.allergens,
+          dish.allergens,
+          dish.mayContainAllergens,
+          dish.sharedEquipment,
+          dish.name,
+          dish.ingredientList
+        );
+        if (hostConflicts.length > 0) {
+          throw new CommerceError(
+            "HOST_ALLERGEN_CONFLICT",
+            `Item "${dish.name}" conflicts with host allergen(s): ${hostConflicts.join(", ")}.`,
+            400
+          );
+        }
         const conflicts = findAllergenConflicts(
           item.participantAllergens ?? [],
           dish.allergens,
@@ -145,7 +168,9 @@ export async function POST(
             dish.price * item.quantity
         );
 
-        const pKey = item.participantId || item.contributorName.trim().toLowerCase();
+        const pKey =
+          item.participantId ||
+          item.contributorName.trim().toLowerCase().replace(/\s+/g, " ");
         const nextSpend =
           (participantSpendByKey.get(pKey) ?? 0) + dish.price * item.quantity;
         participantSpendByKey.set(pKey, nextSpend);
@@ -177,13 +202,17 @@ export async function POST(
 
       const totalSub = [...participantTotals.values()].reduce((a, b) => a + b, 0);
       const fees = calculateOrderFees(totalSub);
-      const delta = fees.total_amount - fees.subtotal_amount;
 
-      return [...participantTotals.entries()].map(([name, sub]) => ({
-        contributor_name: name,
-        subtotal_amount: sub,
-        payable_share:
-          totalSub > 0 ? Math.max(0, sub + Math.round((sub / totalSub) * delta)) : 0,
+      return allocateFeeShares(
+        [...participantTotals.entries()].map(([key, subtotal]) => ({
+          key,
+          subtotal,
+        })),
+        fees.total_amount
+      ).map((entry) => ({
+        contributor_name: entry.key,
+        subtotal_amount: entry.subtotal_amount,
+        payable_share: entry.payable_share,
       }));
     });
 

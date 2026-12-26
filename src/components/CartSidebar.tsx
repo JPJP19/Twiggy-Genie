@@ -51,6 +51,8 @@ export interface CartData {
   eta_minutes: number;
   user_budget: number;
   over_budget: boolean;
+  cross_contamination_verified?: boolean;
+  allergy_warnings?: string[];
   requires_high_value_confirm: boolean;
 }
 
@@ -87,6 +89,11 @@ export function CartSidebar({
   const [busy, setBusy] = useState(false);
   const [previewConfId, setPreviewConfId] = useState<string | null>(null);
   const [highValueAck, setHighValueAck] = useState(false);
+  const [pendingQtyAck, setPendingQtyAck] = useState<{
+    dishId: string;
+    quantity: number;
+    message: string;
+  } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [groupSharePath, setGroupSharePath] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string | null>(null);
@@ -345,20 +352,62 @@ export function CartSidebar({
     }
   }
 
-  async function updateQty(dishId: string, quantity: number) {
+  async function updateQty(
+    dishId: string,
+    quantity: number,
+    acknowledgeUnverifiedRisk = false
+  ) {
     setBusy(true);
     setNotice(null);
+    if (acknowledgeUnverifiedRisk) {
+      setPendingQtyAck(null);
+    }
     setPreviewConfId(null);
     setHighValueAck(false);
     try {
+      let acknowledgementId: string | undefined;
+      if (acknowledgeUnverifiedRisk) {
+        const ackRes = await fetch("/api/allergen-ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dish_id: dishId,
+            expected_warning: pendingQtyAck?.message,
+          }),
+        });
+        const ackData = await ackRes.json().catch(() => ({}));
+        if (!ackRes.ok) {
+          setNotice(
+            ackData.message || ackData.error || "Could not record allergen risk consent."
+          );
+          return;
+        }
+        acknowledgementId = ackData.acknowledgement_id;
+      }
+
       const res = await fetch("/api/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dish_id: dishId, quantity, mode: "set" }),
+        body: JSON.stringify({
+          dish_id: dishId,
+          quantity,
+          mode: "set",
+          acknowledgement_id: acknowledgementId,
+        }),
       });
       const data = await res.json();
       if (res.ok) {
+        setPendingQtyAck(null);
         onCartUpdated(data);
+      } else if (data.error === "UNVERIFIED_CROSS_CONTACT_ACK_REQUIRED") {
+        setPendingQtyAck({
+          dishId,
+          quantity,
+          message:
+            data.warning_snapshot ||
+            data.message ||
+            "Cross-contamination and ingredient records are unverified. Acknowledge risk to increase quantity?",
+        });
       } else {
         setNotice(data.message || "Could not update cart.");
       }
@@ -403,6 +452,20 @@ export function CartSidebar({
     setBusy(true);
     setNotice(null);
     try {
+      const confirmRes = await fetch(
+        `/api/orders/preview/${encodeURIComponent(previewConfId)}/confirm`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_total: cart.total_amount }),
+        }
+      );
+      if (!confirmRes.ok) {
+        const d = await confirmRes.json().catch(() => ({}));
+        setNotice(d.message || "Could not record quote confirmation.");
+        return;
+      }
+
       if (cart.requires_high_value_confirm) {
         if (!highValueAck) {
           setNotice("Please confirm the high-value total above ₹2,000.");
@@ -625,6 +688,38 @@ export function CartSidebar({
                 </div>
               ))}
             </div>
+
+            {pendingQtyAck && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-950 space-y-2">
+                <p className="font-medium leading-snug">{pendingQtyAck.message}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      updateQty(pendingQtyAck.dishId, pendingQtyAck.quantity, true)
+                    }
+                    className="rounded-lg bg-amber-800 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-900"
+                  >
+                    Acknowledge Risk &amp; Update
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingQtyAck(null)}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {cart.allergy_warnings && cart.allergy_warnings.length > 0 && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{cart.allergy_warnings[0]}</span>
+              </div>
+            )}
 
             {cart.over_budget && (
               <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
@@ -1083,6 +1178,9 @@ export function CartSidebar({
                         >
                           Create Single Split Link
                         </button>
+                        <p className="text-[10px] text-[#8A8178] text-center">
+                          Simulated payment link — no real money charged
+                        </p>
                       </div>
                     )}
 

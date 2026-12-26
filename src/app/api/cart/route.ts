@@ -14,6 +14,7 @@ const addCartSchema = z.object({
   mode: z.enum(["add", "set"]).optional(),
   replace_dish_id: z.string().optional(),
   clear_existing: z.boolean().optional(),
+  acknowledgement_id: z.string().min(1).optional(),
 });
 
 export async function GET(req: Request) {

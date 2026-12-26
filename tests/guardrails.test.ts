@@ -17,13 +17,9 @@ import {
   isWithinOpenHours,
   normalizeCity,
 } from "@/lib/geo";
-import { calculateOrderFees, computeSimulatedStatus } from "@/lib/commerce";
 import {
-  formatMaskedPhone,
-  maskEmail,
-  normalizeAndValidatePhone,
-} from "@/lib/email-otp";
-import {
+  verifyGroupParticipantToken,
+  signGroupParticipantToken,
   hashPassword,
   safeTokenEqual,
   signSessionToken,
@@ -31,7 +27,23 @@ import {
   verifyPassword,
   verifySessionToken,
 } from "@/lib/auth";
-import { normalizeAndValidateEmail } from "@/lib/email-otp";
+import {
+  allocateFeeShares,
+  assertRestaurantAcceptingOrders,
+  buildUnverifiedAllergyWarning,
+  calculateOrderFees,
+  computeAllergensDigest,
+  computeOrderQuoteHash,
+  computeSimulatedStatus,
+  formatDishSafetyFields,
+  isRestaurantOpenForOrdering,
+} from "@/lib/commerce";
+import {
+  formatMaskedPhone,
+  maskEmail,
+  normalizeAndValidateEmail,
+  normalizeAndValidatePhone,
+} from "@/lib/email-otp";
 import {
   classifyWeatherCode,
   getTimeOfDaySuggestion,
@@ -42,6 +54,7 @@ import {
   applyPostToolHook,
   createLangGraphTools,
   isExplicitOrderConfirmation,
+  isExplicitUnverifiedRiskAck,
   isPostPreviewUserApproval,
   sanitizeToolArgs,
 } from "@/lib/genie-langgraph";
@@ -183,6 +196,43 @@ describe("geocoding, road ETA, open hours & order simulator", () => {
     // 20:00 UTC = 01:30 IST (inside 18:00-02:00, outside 10:00-23:00)
     expect(isWithinOpenHours("18:00-02:00", new Date("2026-12-25T20:00:00Z"))).toBe(true);
     expect(isWithinOpenHours("10:00-23:00", new Date("2026-12-25T20:00:00Z"))).toBe(false);
+  });
+
+  it("enforces open and closed restaurant scenarios in Asia/Kolkata when ENFORCE_OPEN_HOURS=true", () => {
+    const prev = process.env.ENFORCE_OPEN_HOURS;
+    process.env.ENFORCE_OPEN_HOURS = "true";
+    try {
+      const sample = {
+        id: "R001",
+        name: "Chaat Hub 1",
+        city: "Bengaluru",
+        cuisine: "South Indian",
+        description: "",
+        rating: 4.5,
+        isOpen: true,
+        openHours: "10:00-23:00",
+        lat: 12.97,
+        lng: 77.59,
+        priceBand: 2,
+      };
+      // 20:30 IST (15:00 UTC) -> open
+      const at2030Ist = new Date("2026-12-26T15:00:00Z");
+      expect(isRestaurantOpenForOrdering(sample, at2030Ist)).toBe(true);
+      expect(() => assertRestaurantAcceptingOrders(sample, at2030Ist)).not.toThrow();
+
+      // 03:30 IST (22:00 UTC) -> closed by openHours
+      const at0330Ist = new Date("2026-12-26T22:00:00Z");
+      expect(isRestaurantOpenForOrdering(sample, at0330Ist)).toBe(false);
+      expect(() => assertRestaurantAcceptingOrders(sample, at0330Ist)).toThrow(/outside operating hours/i);
+
+      // Static isOpen=false always rejected even during openHours
+      expect(() =>
+        assertRestaurantAcceptingOrders({ ...sample, isOpen: false }, at2030Ist)
+      ).toThrow(/currently closed/i);
+    } finally {
+      if (prev === undefined) delete process.env.ENFORCE_OPEN_HOURS;
+      else process.env.ENFORCE_OPEN_HOURS = prev;
+    }
   });
 
   it("computes prep + road travel minutes from coordinates", () => {
@@ -504,5 +554,156 @@ describe("LangGraph pre and post tool hooks", () => {
     };
     expect(parsed.ok).toBe(false);
     expect(parsed.error).toBe("FORBIDDEN_SCOPE");
+  });
+
+  it("allocates split shares to the exact order total without negative or drifting amounts", () => {
+    const splits = allocateFeeShares(
+      [
+        { key: "Alice", subtotal: 100 },
+        { key: "Bob", subtotal: 101 },
+        { key: "Cara", subtotal: 102 },
+      ],
+      304
+    );
+    expect(splits.reduce((s, x) => s + x.payable_share, 0)).toBe(304);
+    expect(splits.every((x) => Number.isInteger(x.payable_share) && x.payable_share >= 0)).toBe(
+      true
+    );
+  });
+
+  it("fails closed on invalid MCP scopes and tampered group participant tokens", () => {
+    expect(() => assertMcpScope(["admin", "mcp:super"], "mcp:read")).toThrow(/mcp:read/);
+    const tok = signGroupParticipantToken("grp_123", "gp_alice");
+    expect(verifyGroupParticipantToken(tok, "grp_123")).toBe("gp_alice");
+    expect(verifyGroupParticipantToken(tok, "grp_other")).toBeNull();
+    expect(verifyGroupParticipantToken(`${tok}tamper`, "grp_123")).toBeNull();
+  });
+
+  it("never presents unverified dishes as allergy-safe when user has declared allergens", () => {
+    const unverifiedDish = {
+      id: "D0001",
+      restaurantId: "R001",
+      name: "Masala Dosa",
+      vegType: "veg" as const,
+      jainFriendly: false,
+      spiceLevel: 2,
+      allergens: ["dairy"],
+      containsAllergens: ["dairy"],
+      mayContainAllergens: [],
+      ingredientList: [],
+      sharedEquipment: false,
+      allergenVerifiedBy: null,
+      lastVerifiedAt: null,
+      price: 180,
+      prepMinutes: 15,
+      rating: 4.5,
+    };
+    const forPeanutUser = formatDishSafetyFields(unverifiedDish, ["peanut"]);
+    expect(forPeanutUser.safe_for_user).toBe(false);
+    expect(forPeanutUser.allergen_verification_status).toBe("UNVERIFIED");
+    expect(forPeanutUser.allergy_warning).toContain("unavailable");
+  });
+
+  it("computes comprehensive immutable quote hashes across identity, diet, items, and fees", () => {
+    const base = {
+      userId: "usr_1",
+      restaurantId: "R001",
+      city: "Bengaluru",
+      deliveryAddress: "12 MG Road",
+      diet: "veg",
+      allergens: ["peanut"],
+      items: [{ dish_id: "D0001", quantity: 1, unit_price: 200, line_total: 200 }],
+      fees: {
+        subtotal_amount: 200,
+        delivery_fee: 30,
+        platform_fee: 5,
+        gst_amount: 10,
+        discount_amount: 40,
+        total_amount: 205,
+      },
+    };
+    const hBase = computeOrderQuoteHash(base);
+    expect(computeOrderQuoteHash({ ...base, deliveryAddress: "13 MG Road" })).not.toBe(hBase);
+    expect(computeOrderQuoteHash({ ...base, allergens: ["peanut", "dairy"] })).not.toBe(hBase);
+    expect(computeOrderQuoteHash({ ...base, diet: "jain" })).not.toBe(hBase);
+    expect(computeOrderQuoteHash({ ...base, userId: "usr_2" })).not.toBe(hBase);
+    expect(
+      computeOrderQuoteHash({
+        ...base,
+        fees: { ...base.fees, delivery_fee: 35, discount_amount: 45 },
+      })
+    ).not.toBe(hBase);
+  });
+
+  it("separates mcp:write from mcp:consent and checks explicit unverified risk acknowledgement", async () => {
+    expect(() => assertMcpScope(["mcp:read", "mcp:write"], "mcp:consent")).toThrow(
+      /mcp:consent/
+    );
+    const writeOnlyTools = createLangGraphTools({
+      id: "u_mcp_write_only",
+      email: null,
+      name: "Write Only",
+      address: "15 Adyar Main Road",
+      city: "Chennai",
+      lat: 13.08,
+      lng: 80.27,
+      diet: "veg",
+      allergens: [],
+      budget: 500,
+      phone: "+919876543210",
+      phoneVerified: true,
+      isEval: true,
+      scopes: ["mcp:read", "mcp:write"],
+    });
+    const confirmTool = writeOnlyTools.find((t) => t.name === "confirm_order_quote");
+    expect(confirmTool).toBeDefined();
+    const res = JSON.parse(
+      String(
+        await confirmTool!.invoke({
+          confirmation_id: "conf_abc",
+          expected_total: 200,
+        })
+      )
+    ) as { ok?: boolean; error?: string };
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe("FORBIDDEN_SCOPE");
+
+    const ackTool = writeOnlyTools.find((t) => t.name === "acknowledge_allergen_risk");
+    expect(ackTool).toBeDefined();
+    const ackRes = JSON.parse(
+      String(await ackTool!.invoke({ dish_id: "D0001" }))
+    ) as { ok?: boolean; error?: string };
+    expect(ackRes.ok).toBe(false);
+    expect(ackRes.error).toBe("FORBIDDEN_SCOPE");
+
+    expect(
+      isExplicitUnverifiedRiskAck(
+        [new HumanMessage({ content: "Yes I acknowledge the risk, add it anyway" })],
+        "Yes I acknowledge the risk, add it anyway"
+      )
+    ).toBe(false);
+    expect(
+      isExplicitUnverifiedRiskAck(
+        [
+          new HumanMessage({ content: "Add Masala Dosa" }),
+          new AIMessage({
+            content:
+              "Warning: cross-contamination and ingredient records are unverified for your peanut allergy.",
+          }),
+          new HumanMessage({ content: "Yes I acknowledge the risk, add it anyway" }),
+        ],
+        "Yes I acknowledge the risk, add it anyway"
+      )
+    ).toBe(true);
+
+    expect(computeAllergensDigest(["peanut", "dairy"])).not.toBe(
+      computeAllergensDigest(["peanut"])
+    );
+    expect(computeAllergensDigest(["nuts"])).toBe(
+      computeAllergensDigest(["peanut", "tree_nut"])
+    );
+    expect(buildUnverifiedAllergyWarning("Masala Dosa", ["peanut"])).toContain(
+      "unverified cross-contamination"
+    );
   });
 });

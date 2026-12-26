@@ -471,7 +471,7 @@ export function AuthPanel({
                   />
                   {mode === "login" && loginMethod === "phone" && (
                     <p className="mt-1 text-[11px] text-[#78716C]">
-                      We&apos;ll send the 6-digit login code to your account&apos;s registered email.
+                      Sends a login OTP to your account&apos;s linked email (phone numbers remain unverified until validated by SMS OTP).
                     </p>
                   )}
                 </div>

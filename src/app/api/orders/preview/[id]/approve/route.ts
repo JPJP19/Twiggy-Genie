@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveUserFromRequest } from "@/lib/auth";
 import { approveHighValueQuote, CommerceError } from "@/lib/commerce";
+import { assertMcpScope } from "@/lib/mcp-server";
 
 const approveSchema = z.object({
   expected_total: z.number().positive(),
@@ -14,6 +15,19 @@ export async function POST(
   const user = await resolveUserFromRequest(req);
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (req.headers.get("authorization")) {
+    try {
+      assertMcpScope(user.scopes, "mcp:consent");
+    } catch (err) {
+      if (err instanceof CommerceError) {
+        return NextResponse.json(
+          { error: err.code, message: err.message, details: err.details },
+          { status: err.status }
+        );
+      }
+      throw err;
+    }
   }
 
   try {

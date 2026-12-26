@@ -105,27 +105,79 @@ export function isPostPreviewUserApproval(params: {
   return true;
 }
 
+export function isExplicitUnverifiedRiskAck(
+  messages: BaseMessage[],
+  latestHumanText: string
+): boolean {
+  const trimmed = latestHumanText.trim();
+  if (!trimmed) return false;
+
+  let lastHumanIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i] instanceof HumanMessage) {
+      lastHumanIdx = i;
+      break;
+    }
+  }
+  if (lastHumanIdx <= 0) return false;
+
+  let warnedByAssistant = false;
+  for (let i = lastHumanIdx - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m instanceof AIMessage) {
+      const aiText = extractTextFromChunkContent(m.content);
+      if (
+        /unverified|cross[- ]?contamination|cross[- ]?contact|cannot\s+verify/i.test(
+          aiText
+        )
+      ) {
+        warnedByAssistant = true;
+        break;
+      }
+    }
+  }
+  if (!warnedByAssistant) return false;
+
+  if (
+    /\b(acknowledge|accept(\s+the)?\s+risk|take(\s+the)?\s+risk|add\s+anyway|proceed\s+anyway|still\s+add|order\s+anyway|okay\s+with\s+unverified)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return isExplicitOrderConfirmation(trimmed);
+}
+
 /**
  * Creates LangGraph tools backed by an in-process MCP Client <-> McpServer pair
  * over InMemoryTransport so Genie uses the exact same tool contracts, Zod
  * input/output schemas, and scope assertions as external MCP clients.
+ * Default connections strictly omit `mcp:consent` so confirmation/high-value
+ * consent tools can only run through the pre-tool-hook-gated consent bridge.
  */
-export function createLangGraphTools(user: SafeUser) {
+export function createLangGraphTools(
+  user: SafeUser,
+  options?: { grantConsentScope?: boolean }
+) {
   let clientPromise: Promise<Client> | null = null;
+  const grantConsent = options?.grantConsentScope === true;
 
   function getConnectedMcpClient(): Promise<Client> {
     if (!clientPromise) {
       clientPromise = (async () => {
+        const baseScopes =
+          Array.isArray(user.scopes) && user.scopes.length > 0
+            ? user.scopes.filter((s) => s !== "mcp:consent")
+            : ["mcp:read", "mcp:write"];
         const mcpUser: SafeUser = {
           ...user,
-          scopes:
-            Array.isArray(user.scopes) && user.scopes.length > 0
-              ? user.scopes
+          scopes: grantConsent
+            ? [...new Set([...baseScopes, "mcp:consent"])]
+            : baseScopes.length > 0
+              ? baseScopes
               : ["mcp:read", "mcp:write"],
         };
-        const server = createTwiggyMcpServer(mcpUser, {
-          requireExplicitUserConsent: true,
-        });
+        const server = createTwiggyMcpServer(mcpUser);
         const client = new Client({
           name: "twiggy-genie-langgraph",
           version: "1.1.0",
@@ -325,6 +377,11 @@ export function applyPostToolHook(
           `Budget notice: total ₹${parsed.total_amount} exceeds user budget ₹${user.budget}.`
         );
       }
+      if (Array.isArray(parsed.allergy_warnings) && parsed.allergy_warnings.length > 0) {
+        for (const warn of parsed.allergy_warnings) {
+          notices.push(String(warn));
+        }
+      }
       if (notices.length > 0) {
         parsed._post_hook_notices = notices;
         auditNote = `post:${toolName}:budget_notice`;
@@ -342,14 +399,14 @@ export function applyPostToolHook(
 }
 
 const DEFAULT_MODEL_FALLBACKS = [
+  "gemini-3.1-flash-lite",
+  "gemini-3.1-flash-lite-preview",
   "gemini-3.5-flash-lite",
   "gemini-3-flash-preview",
-  "gemini-3.1-flash-lite",
-  "gemini-3.5-flash",
 ];
 
 const modelCooldownUntil = new Map<string, number>();
-const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+const QUOTA_COOLDOWN_MS = 45_000;
 const MODEL_CALL_TIMEOUT_MS = 20_000;
 
 export function getGeminiModelCandidates(): string[] {
@@ -410,7 +467,9 @@ export async function invokeWithGeminiFallback<T>(
     } catch (err) {
       lastError = err;
       if (isQuotaOrRateLimitError(err) || isRetryableModelTimeout(err)) {
-        modelCooldownUntil.set(candidate, Date.now() + QUOTA_COOLDOWN_MS);
+        if (isQuotaOrRateLimitError(err)) {
+          modelCooldownUntil.set(candidate, Date.now() + QUOTA_COOLDOWN_MS);
+        }
         console.warn(
           `Gemini model ${candidate} failed (${isQuotaOrRateLimitError(err) ? "quota/429" : "timeout"}); falling back to next available model.`
         );
@@ -432,8 +491,11 @@ export function createGenieGraph(
   temperature = 0.2,
   streaming = true
 ) {
-  const tools = createLangGraphTools(user);
+  const tools = createLangGraphTools(user, { grantConsentScope: false });
   const toolNode = new ToolNode(tools);
+  const consentToolNode = new ToolNode(
+    createLangGraphTools(user, { grantConsentScope: true })
+  );
 
   async function agentNode(state: typeof GenieGraphState.State) {
     const dietSummary =
@@ -526,6 +588,16 @@ export function createGenieGraph(
       .filter((m): m is HumanMessage => m instanceof HumanMessage)
       .map((m) => extractTextFromChunkContent(m.content));
     const chatExclusions = extractChatExclusions(humanTexts);
+    const latestHumanMsg = [...state.messages]
+      .reverse()
+      .find((m) => m instanceof HumanMessage);
+    const latestHumanText = latestHumanMsg
+      ? extractTextFromChunkContent(latestHumanMsg.content)
+      : "";
+    const sentAtMs =
+      typeof latestHumanMsg?.additional_kwargs?.sentAtMs === "number"
+        ? latestHumanMsg.additional_kwargs.sentAtMs
+        : undefined;
 
     for (const tc of last.tool_calls) {
       const sanitizedArgs = sanitizeToolArgs(
@@ -545,6 +617,26 @@ export function createGenieGraph(
         sanitizedArgs.exclude_allergens = [
           ...new Set([...existingExcl, ...chatExclusions]),
         ];
+      }
+
+      if (tc.name === "acknowledge_allergen_risk") {
+        const hasAnyAllergy = user.allergens.length > 0 || chatExclusions.length > 0;
+        if (!hasAnyAllergy || !isExplicitUnverifiedRiskAck(state.messages, latestHumanText)) {
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_UNVERIFIED_ACK_REQUIRED",
+                message:
+                  "Blocked by pre-tool hook: warn the user about unverified cross-contamination and ingredient records in a previous turn and wait for explicit user acknowledgement before calling acknowledge_allergen_risk.",
+              }),
+            })
+          );
+          audits.push("pre:acknowledge_allergen_risk:blocked_missing_consent");
+          continue;
+        }
       }
 
       if (tc.name === "add_to_cart" && chatExclusions.length > 0) {
@@ -584,7 +676,10 @@ export function createGenieGraph(
         }
       }
 
-      if (tc.name === "approve_high_value_quote") {
+      if (
+        tc.name === "confirm_order_quote" ||
+        tc.name === "approve_high_value_quote"
+      ) {
         if (state.previewedThisRun) {
           blockedMessages.push(
             new ToolMessage({
@@ -592,13 +687,12 @@ export function createGenieGraph(
               name: tc.name,
               content: JSON.stringify({
                 ok: false,
-                error: "PRE_TOOL_HOOK_HIGH_VALUE_CONSENT_REQUIRED",
-                message:
-                  "Blocked by pre-tool hook: cannot approve >₹2,000 quote in the same turn as preview_order. Present the total to the user and wait for explicit approval in a new reply.",
+                error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
+                message: `Blocked by pre-tool hook: cannot call ${tc.name} in the same turn as preview_order. Present the quote and total to the user and wait for explicit approval in a new reply.`,
               }),
             })
           );
-          audits.push("pre:approve_high_value_quote:blocked_same_turn");
+          audits.push(`pre:${tc.name}:blocked_same_turn`);
           continue;
         }
 
@@ -617,17 +711,6 @@ export function createGenieGraph(
               .limit(1)
           : [];
 
-        const latestHumanMsg = [...state.messages]
-          .reverse()
-          .find((m) => m instanceof HumanMessage);
-        const latestHumanText = latestHumanMsg
-          ? extractTextFromChunkContent(latestHumanMsg.content)
-          : "";
-        const sentAtMs =
-          typeof latestHumanMsg?.additional_kwargs?.sentAtMs === "number"
-            ? latestHumanMsg.additional_kwargs.sentAtMs
-            : undefined;
-
         if (
           !quote ||
           !isPostPreviewUserApproval({
@@ -644,13 +727,12 @@ export function createGenieGraph(
               name: tc.name,
               content: JSON.stringify({
                 ok: false,
-                error: "PRE_TOOL_HOOK_HIGH_VALUE_CONSENT_REQUIRED",
-                message:
-                  "Blocked by pre-tool hook: explicit user approval received AFTER the >₹2,000 quote preview is required before calling approve_high_value_quote.",
+                error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
+                message: `Blocked by pre-tool hook: explicit user approval received AFTER preview_order is required before calling ${tc.name}.`,
               }),
             })
           );
-          audits.push("pre:approve_high_value_quote:blocked_missing_consent");
+          audits.push(`pre:${tc.name}:blocked_missing_consent`);
           continue;
         }
       }
@@ -724,47 +806,28 @@ export function createGenieGraph(
           continue;
         }
 
-        const latestHumanMsg = [...state.messages]
-          .reverse()
-          .find((m) => m instanceof HumanMessage);
-        const latestHumanText = latestHumanMsg
-          ? extractTextFromChunkContent(latestHumanMsg.content)
-          : "";
-        const sentAtMs =
-          typeof latestHumanMsg?.additional_kwargs?.sentAtMs === "number"
-            ? latestHumanMsg.additional_kwargs.sentAtMs
-            : undefined;
-
         if (preview && !preview.userConfirmedAt) {
-          if (
-            !isPostPreviewUserApproval({
-              messages: state.messages,
-              latestHumanText,
-              latestHumanSentAtMs: sentAtMs,
-              previewCreatedAtMs: preview.createdAt.getTime(),
-              previewedThisRun: state.previewedThisRun,
+          blockedMessages.push(
+            new ToolMessage({
+              tool_call_id: tc.id ?? tc.name,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
+                message: isPostPreviewUserApproval({
+                  messages: state.messages,
+                  latestHumanText,
+                  latestHumanSentAtMs: sentAtMs,
+                  previewCreatedAtMs: preview.createdAt.getTime(),
+                  previewedThisRun: state.previewedThisRun,
+                })
+                  ? `Call confirm_order_quote(confirmation_id="${preview.id}", expected_total=${preview.totalAmount}) first to record user quote consent before place_order.`
+                  : "Blocked by pre-tool hook: order placement requires an explicit affirmative user message sent AFTER preview_order.",
+              }),
             })
-          ) {
-            blockedMessages.push(
-              new ToolMessage({
-                tool_call_id: tc.id ?? tc.name,
-                name: tc.name,
-                content: JSON.stringify({
-                  ok: false,
-                  error: "PRE_TOOL_HOOK_CONSENT_REQUIRED",
-                  message:
-                    "Blocked by pre-tool hook: order placement requires an explicit affirmative user message sent AFTER preview_order.",
-                }),
-              })
-            );
-            audits.push("pre:place_order:blocked_missing_consent");
-            continue;
-          }
-
-          await db
-            .update(orderPreviews)
-            .set({ userConfirmedAt: new Date() })
-            .where(eq(orderPreviews.id, preview.id));
+          );
+          audits.push("pre:place_order:blocked_missing_consent");
+          continue;
         }
       }
 
@@ -796,17 +859,46 @@ export function createGenieGraph(
   }
 
   async function toolsExecNode(state: typeof GenieGraphState.State) {
-    const res = (await toolNode.invoke({
-      messages: [
-        new AIMessage({
-          content: "",
-          tool_calls: state.approvedToolCalls,
-        }),
-      ],
-    })) as { messages: ToolMessage[] };
+    const consentCalls = state.approvedToolCalls.filter(
+      (c) =>
+        c.name === "confirm_order_quote" ||
+        c.name === "approve_high_value_quote" ||
+        c.name === "acknowledge_allergen_risk"
+    );
+    const regularCalls = state.approvedToolCalls.filter(
+      (c) =>
+        c.name !== "confirm_order_quote" &&
+        c.name !== "approve_high_value_quote" &&
+        c.name !== "acknowledge_allergen_risk"
+    );
+
+    const outMessages: ToolMessage[] = [];
+    if (regularCalls.length > 0) {
+      const res = (await toolNode.invoke({
+        messages: [
+          new AIMessage({
+            content: "",
+            tool_calls: regularCalls,
+          }),
+        ],
+      })) as { messages: ToolMessage[] };
+      outMessages.push(...res.messages);
+    }
+    if (consentCalls.length > 0) {
+      const res = (await consentToolNode.invoke({
+        messages: [
+          new AIMessage({
+            content: "",
+            tool_calls: consentCalls,
+          }),
+        ],
+      })) as { messages: ToolMessage[] };
+      outMessages.push(...res.messages);
+    }
+
     const extra = state.blockedToolMessages ?? [];
     return {
-      messages: [...res.messages, ...extra],
+      messages: [...outMessages, ...extra],
       approvedToolCalls: [],
       blockedToolMessages: [],
     };

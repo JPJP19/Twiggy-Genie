@@ -49,14 +49,18 @@ function SplitPaymentInner() {
     load();
   }, [load]);
 
-  async function handlePayShare(shareId: string) {
+  async function handlePayShare(shareId: string, expectedAmount: number) {
     setPayingId(shareId);
     setError(null);
     try {
       const res = await fetch(`/api/split-links/${encodeURIComponent(splitId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, share_id: shareId }),
+        body: JSON.stringify({
+          token,
+          share_id: shareId,
+          expected_amount: expectedAmount,
+        }),
       });
       const body = await res.json();
       if (!res.ok) {
@@ -165,7 +169,7 @@ function SplitPaymentInner() {
                 <button
                   type="button"
                   disabled={payingId === share.id}
-                  onClick={() => handlePayShare(share.id)}
+                  onClick={() => handlePayShare(share.id, share.amount)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E85A1B] to-[#D1490F] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:brightness-105 disabled:opacity-50 transition-all"
                 >
                   <CreditCard className="h-3.5 w-3.5" />

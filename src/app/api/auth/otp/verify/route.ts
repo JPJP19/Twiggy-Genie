@@ -158,7 +158,7 @@ export async function POST(req: Request) {
           allergens: pending.allergens,
           budget: pending.budget,
           phone: pending.phone ?? null,
-          phoneVerified: Boolean(pending.phone),
+          phoneVerified: false,
           emailVerified: true,
           isEval: false,
         })

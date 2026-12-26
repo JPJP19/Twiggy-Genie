@@ -1,11 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SafeUser } from "./auth";
+import { normalizeMcpScopes } from "./auth";
 import {
+  acknowledgeUnverifiedAllergenRisk,
   addToCart,
   approveHighValueQuote,
   cancelOrder,
   CommerceError,
+  confirmOrderQuote,
   getMenu,
   placeOrder,
   previewOrder,
@@ -22,12 +25,14 @@ function okResult<T extends Record<string, unknown>>(data: T) {
   };
 }
 
+export type McpScope = "mcp:read" | "mcp:write" | "mcp:consent";
+
 export function assertMcpScope(
   scopes: string[] | undefined,
-  scope: "mcp:read" | "mcp:write"
+  scope: McpScope
 ) {
-  // Fail closed when scopes are absent or empty.
-  const effective = Array.isArray(scopes) ? scopes : [];
+  // Fail closed when scopes are absent, empty, or lack a recognized valid scope.
+  const effective = normalizeMcpScopes(scopes);
   if (!effective.includes(scope)) {
     throw new CommerceError(
       "FORBIDDEN_SCOPE",
@@ -38,7 +43,7 @@ export function assertMcpScope(
   }
 }
 
-function requireScope(user: SafeUser, scope: "mcp:read" | "mcp:write") {
+function requireScope(user: SafeUser, scope: McpScope) {
   assertMcpScope(user.scopes, scope);
 }
 
@@ -95,6 +100,14 @@ const dishSummarySchema = z.object({
   prep_minutes: z.number(),
   eta_minutes: z.number(),
   rating: z.number(),
+  safe_for_user: z.boolean(),
+  declared_allergens_clear: z.boolean(),
+  allergen_verification_status: z.enum([
+    "VERIFIED",
+    "MAY_CONTAIN_RISK",
+    "UNVERIFIED",
+  ]),
+  allergy_warning: z.string().nullable(),
   food_safety: foodSafetySchema,
 });
 
@@ -132,6 +145,8 @@ const cartSchema = z.object({
   budget_policy: z.literal("advisory"),
   over_budget: z.boolean(),
   budget_warning: z.string().nullable(),
+  cross_contamination_verified: z.boolean(),
+  allergy_warnings: z.array(z.string()),
   requires_high_value_confirm: z.boolean(),
 });
 
@@ -193,13 +208,30 @@ export const TWIGGY_TOOL_DEFS = {
   },
   add_to_cart: {
     description:
-      "Atomically add, update, swap, or remove a dish in the user's cart. Enforces allergen, diet, and open-restaurant rules in code.",
+      "Atomically add, update, swap, or remove a dish in the user's cart. Enforces allergen, diet, open-restaurant, and server-verified unverified-allergen acknowledgement rules in code.",
     inputSchema: {
       dish_id: z.string().min(1).describe("Dish ID (e.g. D0001)"),
       quantity: z.number().int().min(0).max(50).optional().describe("Quantity (default 1; pass 0 with mode='set' to remove)"),
       mode: z.enum(["add", "set"]).optional().describe("'add' increments quantity; 'set' sets exact quantity"),
       replace_dish_id: z.string().optional().describe("Optional dish ID in cart to remove while adding this dish"),
       clear_existing: z.boolean().optional().describe("Clear existing cart items before adding"),
+      acknowledgement_id: z
+        .string()
+        .optional()
+        .describe(
+          "Optional server-issued acknowledgement_id bound to an out-of-band human allergen risk acknowledgement."
+        ),
+    },
+  },
+  acknowledge_allergen_risk: {
+    description:
+      "Record a server-verified human acknowledgement (mcp:consent) for an unverified dish's cross-contamination warning before add_to_cart.",
+    inputSchema: {
+      dish_id: z.string().min(1).describe("Dish ID (e.g. D0001)"),
+      expected_warning: z
+        .string()
+        .optional()
+        .describe("Optional exact warning text displayed to the user"),
     },
   },
   view_cart: {
@@ -208,8 +240,16 @@ export const TWIGGY_TOOL_DEFS = {
   },
   preview_order: {
     description:
-      "Validate cart safety and issue an immutable, address-bound quote with confirmation_id required by place_order.",
+      "Validate cart safety and issue an immutable, address-bound quote with confirmation_id required by confirm_order_quote and place_order.",
     inputSchema: {},
+  },
+  confirm_order_quote: {
+    description:
+      "Record explicit user confirmation of an order preview quote and its exact payable total in INR before calling approve_high_value_quote or place_order.",
+    inputSchema: {
+      confirmation_id: z.string().min(1).describe("Quote confirmation_id from preview_order"),
+      expected_total: z.number().min(1).describe("Exact total_amount in INR confirmed by the user"),
+    },
   },
   approve_high_value_quote: {
     description:
@@ -241,10 +281,7 @@ export const TWIGGY_TOOL_DEFS = {
   },
 } as const;
 
-export function createTwiggyMcpServer(
-  user: SafeUser,
-  options?: { requireExplicitUserConsent?: boolean }
-): McpServer {
+export function createTwiggyMcpServer(user: SafeUser): McpServer {
   const server = new McpServer({
     name: "twiggy-mcp",
     version: "1.1.0",
@@ -313,13 +350,6 @@ export function createTwiggyMcpServer(
         }),
         dishes: z.array(
           dishSummarySchema.extend({
-            safe_for_user: z.boolean(),
-            declared_allergens_clear: z.boolean(),
-            allergen_verification_status: z.enum([
-              "VERIFIED",
-              "MAY_CONTAIN_RISK",
-              "UNVERIFIED",
-            ]),
             blocked_reasons: z.array(z.string()),
           })
         ),
@@ -374,6 +404,14 @@ export function createTwiggyMcpServer(
             prep_minutes: z.number(),
             eta_minutes: z.number(),
             rating: z.number(),
+            safe_for_user: z.boolean(),
+            declared_allergens_clear: z.boolean(),
+            allergen_verification_status: z.enum([
+              "VERIFIED",
+              "MAY_CONTAIN_RISK",
+              "UNVERIFIED",
+            ]),
+            allergy_warning: z.string().nullable(),
             food_safety: foodSafetySchema,
           })
         ),
@@ -411,6 +449,38 @@ export function createTwiggyMcpServer(
   );
 
   server.registerTool(
+    "acknowledge_allergen_risk",
+    {
+      title: "Acknowledge Unverified Allergen Risk",
+      description: TWIGGY_TOOL_DEFS.acknowledge_allergen_risk.description,
+      inputSchema: TWIGGY_TOOL_DEFS.acknowledge_allergen_risk.inputSchema,
+      outputSchema: {
+        acknowledgement_id: z.string(),
+        dish_id: z.string(),
+        dish_name: z.string(),
+        restaurant_name: z.string(),
+        declared_allergens: z.array(z.string()),
+        warning_snapshot: z.string(),
+        acknowledged_at: z.string(),
+        expires_at: z.string(),
+      },
+    },
+    async (args) => {
+      try {
+        requireScope(user, "mcp:consent");
+        const res = await acknowledgeUnverifiedAllergenRisk(
+          user,
+          args.dish_id,
+          args.expected_warning
+        );
+        return okResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
     "view_cart",
     {
       title: "View Cart",
@@ -438,6 +508,7 @@ export function createTwiggyMcpServer(
       inputSchema: TWIGGY_TOOL_DEFS.preview_order.inputSchema,
       outputSchema: {
         confirmation_id: z.string(),
+        approval_url: z.string(),
         expires_at: z.string(),
         restaurant: z
           .object({
@@ -460,6 +531,8 @@ export function createTwiggyMcpServer(
         budget_policy: z.literal("advisory"),
         over_budget: z.boolean(),
         budget_warning: z.string().nullable(),
+        cross_contamination_verified: z.boolean(),
+        allergy_warnings: z.array(z.string()),
         requires_high_value_confirm: z.boolean(),
         high_value_notice: z.string().nullable(),
       },
@@ -468,6 +541,34 @@ export function createTwiggyMcpServer(
       try {
         requireScope(user, "mcp:write");
         const res = await previewOrder(user);
+        return okResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "confirm_order_quote",
+    {
+      title: "Confirm Order Quote",
+      description: TWIGGY_TOOL_DEFS.confirm_order_quote.description,
+      inputSchema: TWIGGY_TOOL_DEFS.confirm_order_quote.inputSchema,
+      outputSchema: {
+        confirmation_id: z.string(),
+        confirmed_amount: z.number(),
+        confirmed_at: z.string(),
+        requires_high_value_confirm: z.boolean(),
+      },
+    },
+    async (args) => {
+      try {
+        requireScope(user, "mcp:consent");
+        const res = await confirmOrderQuote(
+          user,
+          args.confirmation_id,
+          args.expected_total
+        );
         return okResult(res);
       } catch (err) {
         return errorResult(err);
@@ -489,7 +590,7 @@ export function createTwiggyMcpServer(
     },
     async (args) => {
       try {
-        requireScope(user, "mcp:write");
+        requireScope(user, "mcp:consent");
         const res = await approveHighValueQuote(
           user,
           args.confirmation_id,
@@ -539,10 +640,7 @@ export function createTwiggyMcpServer(
     async (args) => {
       try {
         requireScope(user, "mcp:write");
-        const res = await placeOrder(user, {
-          ...args,
-          require_user_consent: Boolean(options?.requireExplicitUserConsent),
-        });
+        const res = await placeOrder(user, args);
         return okResult(res);
       } catch (err) {
         return errorResult(err);

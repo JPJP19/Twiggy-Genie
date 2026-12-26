@@ -110,6 +110,17 @@ export async function POST(req: Request) {
       .from(orderItems)
       .where(eq(orderItems.orderId, order.id));
 
+    if (
+      parsed.data.friends.some((f) =>
+        /\(host\)$/i.test(f.name.trim())
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Friend names cannot end with '(Host)'." },
+        { status: 400 }
+      );
+    }
+
     const participants = [
       ...(parsed.data.include_host
         ? [{ name: `${user.name} (Host)`, amount: undefined, isHost: true }]
@@ -148,7 +159,15 @@ export async function POST(req: Request) {
           { status: 400 }
         );
       }
-      const hostShare = Math.max(0, order.totalAmount - friendsSum);
+      if (!parsed.data.include_host && friendsSum !== order.totalAmount) {
+        return NextResponse.json(
+          {
+            error: `When excluding host share, friend amounts (₹${friendsSum}) must equal the full order total (₹${order.totalAmount}).`,
+          },
+          { status: 400 }
+        );
+      }
+      const hostShare = order.totalAmount - friendsSum;
       shares = participants.map((p) => {
         const amt = p.isHost ? hostShare : p.amount ?? 0;
         return {
@@ -157,6 +176,7 @@ export async function POST(req: Request) {
           amount: amt,
           paid: p.isHost,
           paidAt: p.isHost ? new Date().toISOString() : null,
+          isHost: p.isHost,
         };
       });
     } else {
@@ -172,8 +192,20 @@ export async function POST(req: Request) {
           amount: base + extra,
           paid: p.isHost,
           paidAt: p.isHost ? new Date().toISOString() : null,
+          isHost: p.isHost,
         };
       });
+    }
+
+    const allocatedSum = shares.reduce((sum, s) => sum + s.amount, 0);
+    if (
+      allocatedSum !== order.totalAmount ||
+      shares.some((s) => !Number.isInteger(s.amount) || s.amount < 0)
+    ) {
+      return NextResponse.json(
+        { error: "Split shares failed exact order total validation." },
+        { status: 400 }
+      );
     }
 
     const id = `spl_${crypto.randomBytes(10).toString("hex")}`;

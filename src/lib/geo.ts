@@ -158,9 +158,21 @@ export function haversineKm(
   return R * c;
 }
 
+function getAsiaKolkataMinutesOfDay(now = new Date()): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return hour * 60 + minute;
+}
+
 /**
  * Estimates road distance using urban tortuosity (~1.35x straight-line km)
- * and IST peak-hour traffic multiplier.
+ * and Asia/Kolkata (IST) peak-hour traffic multiplier.
  */
 export function calculateEtaMinutes(
   prepMinutes: number,
@@ -180,9 +192,7 @@ export function calculateEtaMinutes(
   const straightKm = haversineKm(userLat, userLng, restLat, restLng);
   const roadDistanceKm = Number((straightKm * 1.35).toFixed(2));
 
-  const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
-  const istDate = new Date(istMs);
-  const minsOfDay = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  const minsOfDay = getAsiaKolkataMinutesOfDay(now);
   const isPeak =
     (minsOfDay >= 12 * 60 + 30 && minsOfDay <= 14 * 60 + 30) ||
     (minsOfDay >= 19 * 60 + 30 && minsOfDay <= 22 * 60);
@@ -201,7 +211,7 @@ export function calculateEtaMinutes(
 }
 
 /**
- * Evaluates whether current IST time falls inside "HH:MM-HH:MM" (supports overnight windows like 18:00-02:00).
+ * Evaluates whether current Asia/Kolkata (IST) time falls inside "HH:MM-HH:MM" (supports overnight windows like 18:00-02:00).
  */
 export function isWithinOpenHours(openHours: string, now = new Date()): boolean {
   const match = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(openHours.trim());
@@ -209,10 +219,7 @@ export function isWithinOpenHours(openHours: string, now = new Date()): boolean 
 
   const openMins = Number(match[1]) * 60 + Number(match[2]);
   const closeMins = Number(match[3]) * 60 + Number(match[4]);
-
-  const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
-  const istDate = new Date(istMs);
-  const nowMins = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  const nowMins = getAsiaKolkataMinutesOfDay(now);
 
   if (closeMins > openMins) {
     return nowMins >= openMins && nowMins <= closeMins;

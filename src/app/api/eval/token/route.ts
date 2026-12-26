@@ -60,13 +60,20 @@ export async function POST(req: Request) {
       isEval: true,
     });
 
-    const token = await createBearerToken(userId, "eval", {
-      ttlHours: 24,
-      scopes: ["mcp:read", "mcp:write"],
-    });
+    const [token, consentToken] = await Promise.all([
+      createBearerToken(userId, "eval", {
+        ttlHours: 24,
+        scopes: ["mcp:read", "mcp:write"],
+      }),
+      createBearerToken(userId, "eval-consent", {
+        ttlHours: 24,
+        scopes: ["mcp:consent"],
+      }),
+    ]);
 
     return NextResponse.json({
       token,
+      consent_token: consentToken,
       user_id: userId,
       profile: {
         diet,

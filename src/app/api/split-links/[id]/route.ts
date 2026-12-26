@@ -3,14 +3,17 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { splitLinks, type SplitShareItem } from "@/db/schema";
+import { orders, splitLinks, type SplitShareItem } from "@/db/schema";
 import { resolveUserFromRequest, safeTokenEqual } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
-const payShareSchema = z.object({
-  token: z.string().min(1),
-  share_id: z.string().min(1),
-});
+const payShareSchema = z
+  .object({
+    token: z.string().min(1),
+    share_id: z.string().min(1),
+    expected_amount: z.number().int().positive(),
+  })
+  .strict();
 
 const addFriendsSchema = z.object({
   friends: z
@@ -124,9 +127,30 @@ export async function POST(
         return { error: "This payment link has expired.", status: 410 as const };
       }
 
+      const [orderRow] = await tx
+        .select({ status: orders.status })
+        .from(orders)
+        .where(eq(orders.id, link.orderId))
+        .limit(1);
+      if (orderRow?.status === "CANCELLED") {
+        return {
+          error: "This order was cancelled; split payment is closed.",
+          status: 409 as const,
+        };
+      }
+
       const target = link.shares.find((s) => s.id === parsed.data.share_id);
       if (!target) {
         return { error: "Share not found.", status: 404 as const };
+      }
+      if (target.isHost) {
+        return { error: "Host share cannot be paid via friend link.", status: 400 as const };
+      }
+      if (target.amount !== parsed.data.expected_amount) {
+        return {
+          error: `Requested amount ₹${parsed.data.expected_amount} does not match share total ₹${target.amount}.`,
+          status: 400 as const,
+        };
       }
       if (target.paid) {
         return { error: "This share is already paid.", status: 409 as const };
@@ -185,6 +209,15 @@ export async function PATCH(
       );
     }
 
+    if (
+      parsed.data.friends.some((f) => /\(host\)$/i.test(f.name.trim()))
+    ) {
+      return NextResponse.json(
+        { error: "Friend names cannot end with '(Host)'." },
+        { status: 400 }
+      );
+    }
+
     const result = await db.transaction(async (tx) => {
       const [link] = await tx
         .select()
@@ -203,9 +236,11 @@ export async function PATCH(
         return { error: "This payment link has expired.", status: 410 as const };
       }
 
-      const hostShare = link.shares.find((s) => s.name.endsWith("(Host)"));
+      const hostShare = link.shares.find(
+        (s) => s.isHost === true || (s.isHost === undefined && s.name.endsWith("(Host)"))
+      );
       const existingFriends = link.shares.filter(
-        (s) => !s.name.endsWith("(Host)")
+        (s) => s !== hostShare
       );
 
       if (existingFriends.length + parsed.data.friends.length > 15) {
@@ -251,6 +286,7 @@ export async function PATCH(
             amount: base + extra,
             paid: p.isHost,
             paidAt: p.isHost ? new Date().toISOString() : null,
+            isHost: p.isHost,
           };
         });
       } else {
@@ -284,6 +320,7 @@ export async function PATCH(
             amount: f.amount ?? 0,
             paid: false,
             paidAt: null,
+            isHost: false,
           }));
         } else {
           const splitCount = newNames.length + 1; // host + newly added friends
@@ -301,15 +338,27 @@ export async function PATCH(
               amount: base + extra,
               paid: false,
               paidAt: null,
+              isHost: false,
             };
           });
         }
 
         nextShares = [
-          ...(hostShare ? [{ ...hostShare, amount: updatedHostAmount }] : []),
+          ...(hostShare ? [{ ...hostShare, amount: updatedHostAmount, isHost: true }] : []),
           ...existingFriends,
           ...newFriendShares,
         ];
+      }
+
+      const allocatedSum = nextShares.reduce((sum, s) => sum + s.amount, 0);
+      if (
+        allocatedSum !== link.totalAmount ||
+        nextShares.some((s) => !Number.isInteger(s.amount) || s.amount < 0)
+      ) {
+        return {
+          error: "Split shares failed exact order total validation.",
+          status: 400 as const,
+        };
       }
 
       await tx

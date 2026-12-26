@@ -11,6 +11,7 @@ import {
   Search,
   Flame,
   Star,
+  Trash2,
 } from "lucide-react";
 import type { VegType } from "@/db/schema";
 import { getDishImageUrl, getRestaurantImageUrl } from "@/lib/food-images";
@@ -63,7 +64,9 @@ interface GroupPayload {
     spice_level: number;
     allergens: string[];
     may_contain_allergens?: string[];
+    ingredient_list?: string[];
     shared_equipment?: boolean;
+    group_compatible?: boolean;
     price: number;
     rating: number;
   }[];
@@ -75,6 +78,7 @@ interface GroupPayload {
     unit_price: number;
     veg_type: string;
     quantity: number;
+    can_remove?: boolean;
   }[];
   subtotal_amount: number;
 }
@@ -91,18 +95,15 @@ function GroupOrderInner() {
     "veg"
   );
   const [allergens, setAllergens] = useState<string[]>([]);
-  const [participantId] = useState<string>(() => {
+  const [participantToken, setParticipantToken] = useState<string>(() => {
     if (typeof window === "undefined") return "";
-    const existing = window.localStorage.getItem("twiggy_group_pid");
-    if (existing) return existing;
-    const generated =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `p_${Date.now()}`;
-    window.localStorage.setItem("twiggy_group_pid", generated);
-    return generated;
+    return window.localStorage.getItem(`twiggy_grp_tok_${groupId}`) || "";
   });
   const [restaurantFilter, setRestaurantFilter] = useState("");
+  const [pendingGroupAck, setPendingGroupAck] = useState<{
+    dishId: string;
+    message: string;
+  } | null>(null);
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -186,13 +187,16 @@ function GroupOrderInner() {
     }
   }
 
-  async function addItem(dishId: string) {
+  async function addItem(dishId: string, acknowledgeUnverifiedRisk = false) {
     if (!friendName.trim()) {
       setError("Please enter your name first before adding dishes.");
       return;
     }
     setBusy(true);
     setError(null);
+    if (acknowledgeUnverifiedRisk) {
+      setPendingGroupAck(null);
+    }
     try {
       const res = await fetch(
         `/api/group-orders/${encodeURIComponent(groupId)}/items`,
@@ -201,18 +205,63 @@ function GroupOrderInner() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             token: inviteToken,
-            participant_id: participantId || undefined,
+            participant_token: participantToken || undefined,
             contributor_name: friendName.trim(),
             participant_diet: diet,
             participant_allergens: allergens,
             dish_id: dishId,
             quantity: 1,
+            acknowledge_unverified_risk: acknowledgeUnverifiedRisk,
           }),
         }
       );
+      const body = await res.json();
       if (!res.ok) {
-        const d = await res.json();
-        setError(d.error || "Could not add dish.");
+        if (body.code === "UNVERIFIED_CROSS_CONTACT_ACK_REQUIRED") {
+          setPendingGroupAck({
+            dishId,
+            message:
+              body.error ||
+              "Cross-contamination and ingredient records are unverified. Acknowledge risk to add?",
+          });
+          return;
+        }
+        setError(body.error || "Could not add dish.");
+        return;
+      }
+      setPendingGroupAck(null);
+      if (body.participant_token && typeof window !== "undefined") {
+        setParticipantToken(body.participant_token);
+        window.localStorage.setItem(
+          `twiggy_grp_tok_${groupId}`,
+          body.participant_token
+        );
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/group-orders/${encodeURIComponent(groupId)}/items`,
+        {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token: inviteToken,
+            item_id: itemId,
+            participant_token: participantToken || undefined,
+          }),
+        }
+      );
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body.error || "Could not remove item.");
         return;
       }
       await load();
@@ -256,6 +305,9 @@ function GroupOrderInner() {
   });
 
   const visibleMenu = (data.menu || []).filter((dish) => {
+    if (dish.group_compatible === false) {
+      return false;
+    }
     if (
       !isDietCompatible(diet, {
         vegType: dish.veg_type as VegType,
@@ -269,7 +321,9 @@ function GroupOrderInner() {
         allergens,
         dish.allergens,
         dish.may_contain_allergens ?? [],
-        Boolean(dish.shared_equipment)
+        Boolean(dish.shared_equipment),
+        dish.name,
+        dish.ingredient_list ?? []
       ).length > 0
     ) {
       return false;
@@ -525,12 +579,36 @@ function GroupOrderInner() {
                     Showing {visibleMenu.length} dish(es) matching your {diet} diet
                     {allergens.length > 0
                       ? ` & blocked allergens (${allergens.join(", ")})`
-                      : ""}
-                    . {hiddenCount} dish(es) hidden for safety.
+                      : ""}{" "}
+                    and group compatibility rules. {hiddenCount} dish(es) hidden for dietary, allergen, or shared-equipment safety.
                   </p>
                 )}
 
                 <div className="space-y-2">
+                  {pendingGroupAck && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                      <p className="font-medium leading-snug">
+                        {pendingGroupAck.message}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => addItem(pendingGroupAck.dishId, true)}
+                          className="rounded-lg bg-amber-800 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-900"
+                        >
+                          Acknowledge Risk &amp; Add
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingGroupAck(null)}
+                          className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-900"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {visibleMenu.map((dish) => (
                     <div
                       key={dish.id}
@@ -634,9 +712,22 @@ function GroupOrderInner() {
                         Added by {item.contributor_name} • {item.veg_type}
                       </div>
                     </div>
-                    <span className="font-bold text-[#1C1917]">
-                      ₹{item.unit_price * item.quantity}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-[#1C1917]">
+                        ₹{item.unit_price * item.quantity}
+                      </span>
+                      {item.can_remove && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => removeItem(item.id)}
+                          aria-label={`Remove ${item.dish_name}`}
+                          className="rounded-lg p-1 text-rose-600 hover:bg-rose-50 transition-colors"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

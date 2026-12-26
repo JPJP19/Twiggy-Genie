@@ -138,6 +138,26 @@ export function toSafeUser(
   };
 }
 
+export const ALLOWED_MCP_SCOPES = new Set([
+  "mcp:read",
+  "mcp:write",
+  "mcp:consent",
+] as const);
+
+export type McpScope = "mcp:read" | "mcp:write" | "mcp:consent";
+
+export function normalizeMcpScopes(scopes: unknown): McpScope[] {
+  if (!Array.isArray(scopes)) return [];
+  return [
+    ...new Set(
+      scopes.filter(
+        (s): s is McpScope =>
+          typeof s === "string" && ALLOWED_MCP_SCOPES.has(s as McpScope)
+      )
+    ),
+  ];
+}
+
 export async function createBearerToken(
   userId: string,
   label = "mcp",
@@ -152,7 +172,13 @@ export async function createBearerToken(
     options?.ttlHours ??
     (label === "eval" ? EVAL_TOKEN_TTL_HOURS : DEFAULT_TOKEN_TTL_DAYS * 24);
   const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
-  const scopes = options?.scopes ?? ["mcp:read", "mcp:write"];
+  const scopes =
+    options?.scopes !== undefined
+      ? normalizeMcpScopes(options.scopes)
+      : ["mcp:read", "mcp:write"];
+  if (scopes.length === 0) {
+    throw new Error("Bearer token must specify at least one valid MCP scope.");
+  }
 
   await db.insert(apiTokens).values({
     id: crypto.randomUUID(),
@@ -209,7 +235,9 @@ export async function resolveUserFromBearer(
     )
     .limit(1);
 
-  return rows[0] ? toSafeUser(rows[0].user, rows[0].scopes) : null;
+  return rows[0]
+    ? toSafeUser(rows[0].user, normalizeMcpScopes(rows[0].scopes))
+    : null;
 }
 
 export async function resolveUserFromSessionCookie(): Promise<SafeUser | null> {
@@ -225,7 +253,7 @@ export async function resolveUserFromSessionCookie(): Promise<SafeUser | null> {
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return user ? toSafeUser(user, ["mcp:read", "mcp:write"]) : null;
+  return user ? toSafeUser(user, ["mcp:read", "mcp:write", "mcp:consent"]) : null;
 }
 
 export async function resolveUserFromRequest(
@@ -252,4 +280,33 @@ export async function setSessionCookie(userId: string): Promise<void> {
 export async function clearSessionCookie(): Promise<void> {
   const cookieStore = await cookies();
   cookieStore.delete(SESSION_COOKIE);
+}
+
+export function signGroupParticipantToken(
+  groupId: string,
+  participantId: string
+): string {
+  const payload = `${groupId}:${participantId}`;
+  const sig = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(`grp_part:${payload}`)
+    .digest("hex");
+  return `${participantId}.${sig}`;
+}
+
+export function verifyGroupParticipantToken(
+  token: string | undefined | null,
+  groupId: string
+): string | null {
+  if (!token) return null;
+  const idx = token.lastIndexOf(".");
+  if (idx <= 0) return null;
+  const participantId = token.slice(0, idx).trim();
+  const sig = token.slice(idx + 1).trim();
+  if (!participantId || !sig) return null;
+  const expected = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(`grp_part:${groupId}:${participantId}`)
+    .digest("hex");
+  return safeTokenEqual(sig, expected) ? participantId : null;
 }

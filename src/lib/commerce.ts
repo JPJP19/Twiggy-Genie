@@ -1,7 +1,8 @@
 import crypto from "crypto";
-import { and, desc, eq, gte, ilike, inArray, lte, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, ilike, inArray, lte, notInArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
+  allergenRiskAcknowledgements,
   cartItems,
   dishes,
   orderItems,
@@ -20,6 +21,7 @@ import {
   findAllergenConflicts,
   HIGH_VALUE_THRESHOLD_INR,
   isDietCompatible,
+  normalizeAllergenList,
   requiresHighValueConfirmation,
   sanitizeRestaurantText,
 } from "./guardrails";
@@ -81,6 +83,55 @@ export function calculateOrderFees(subtotal: number): FeeBreakdown {
   };
 }
 
+/**
+ * Distributes an order total across participant subtotals using largest-remainder
+ * integer allocation so shares are always non-negative integers summing to totalAmount.
+ */
+export function allocateFeeShares(
+  entries: { key: string; subtotal: number }[],
+  totalAmount: number
+): { key: string; subtotal_amount: number; payable_share: number }[] {
+  if (entries.length === 0) return [];
+  const totalSub = entries.reduce((sum, e) => sum + Math.max(0, e.subtotal), 0);
+  if (totalAmount <= 0 || totalSub <= 0) {
+    return entries.map((e) => ({
+      key: e.key,
+      subtotal_amount: Math.max(0, e.subtotal),
+      payable_share: 0,
+    }));
+  }
+
+  const exacts = entries.map((e, idx) => {
+    const sub = Math.max(0, e.subtotal);
+    const exact = (sub / totalSub) * totalAmount;
+    const floored = Math.floor(exact);
+    return {
+      idx,
+      key: e.key,
+      sub,
+      floored,
+      rem: exact - floored,
+    };
+  });
+
+  let remaining =
+    totalAmount - exacts.reduce((sum, item) => sum + item.floored, 0);
+  const byRemainder = [...exacts].sort((a, b) => b.rem - a.rem || a.idx - b.idx);
+  const extras = new Array<number>(entries.length).fill(0);
+  let ptr = 0;
+  while (remaining > 0 && byRemainder.length > 0) {
+    extras[byRemainder[ptr % byRemainder.length].idx] += 1;
+    remaining--;
+    ptr++;
+  }
+
+  return exacts.map((item) => ({
+    key: item.key,
+    subtotal_amount: item.sub,
+    payable_share: item.floored + extras[item.idx],
+  }));
+}
+
 function allowedVegTypesForDiet(diet: SafeUser["diet"]): ("veg" | "egg" | "nonveg")[] {
   if (diet === "jain" || diet === "veg") return ["veg"];
   if (diet === "eggetarian") return ["veg", "egg"];
@@ -119,6 +170,63 @@ export function assertRestaurantAcceptingOrders(
       `${rest.name} is outside operating hours (${rest.openHours} IST).`,
       400,
       { restaurant_id: rest.id, open_hours: rest.openHours }
+    );
+  }
+}
+
+export function formatDishSafetyFields(
+  dish: typeof dishes.$inferSelect,
+  userAllergens: string[],
+  extraExclusions: string[] = []
+) {
+  const effectiveAllergens = [...userAllergens, ...extraExclusions];
+  const safety = buildFoodSafetyProfile(dish, userAllergens);
+  const hasAllergens = effectiveAllergens.length > 0;
+  const isVerifiedSafe = hasAllergens
+    ? safety.verification_status === "VERIFIED"
+    : true;
+  const allergyWarning =
+    hasAllergens && safety.verification_status !== "VERIFIED"
+      ? `Warning: Restaurant allergen verification and cross-contact data are unavailable for "${dish.name}"; cannot confirm absence of ${effectiveAllergens.join(", ")}.`
+      : null;
+
+  return {
+    safe_for_user: isVerifiedSafe,
+    declared_allergens_clear: true,
+    allergen_verification_status: safety.verification_status,
+    allergy_warning: allergyWarning,
+    food_safety: safety,
+  };
+}
+
+export function assertDishCompliantForUser(
+  user: SafeUser,
+  dish: typeof dishes.$inferSelect,
+  extraExclusions: string[] = []
+) {
+  const effectiveAllergens = [...user.allergens, ...extraExclusions];
+  const allergenConflicts = findAllergenConflicts(
+    effectiveAllergens,
+    dish.allergens,
+    dish.mayContainAllergens,
+    dish.sharedEquipment,
+    dish.name,
+    dish.ingredientList
+  );
+  if (allergenConflicts.length > 0) {
+    throw new CommerceError(
+      "ALLERGEN_CONFLICT",
+      `Blocked "${dish.name}" because it contains or may contain user allergen(s): ${allergenConflicts.join(", ")}.`,
+      400,
+      { dish_id: dish.id, conflicts: allergenConflicts }
+    );
+  }
+  if (!isDietCompatible(user.diet, dish)) {
+    throw new CommerceError(
+      "DIET_VIOLATION",
+      `Blocked "${dish.name}" (${dish.vegType}, jain=${dish.jainFriendly}) because it violates user diet "${user.diet}".`,
+      400,
+      { dish_id: dish.id, user_diet: user.diet, veg_type: dish.vegType }
     );
   }
 }
@@ -306,7 +414,7 @@ export async function searchRestaurants(
         prep_minutes: d.prepMinutes,
         eta_minutes: eta.etaMinutes,
         rating: d.rating,
-        food_safety: buildFoodSafetyProfile(d, user.allergens),
+        ...formatDishSafetyFields(d, user.allergens, input.exclude_allergens ?? []),
       });
     }
 
@@ -467,12 +575,6 @@ export async function getMenu(
       now
     );
 
-    const safety = buildFoodSafetyProfile(d, user.allergens);
-    const hasDeclaredAllergens = user.allergens.length > 0;
-    const isVerifiedSafe = hasDeclaredAllergens
-      ? safety.verification_status === "VERIFIED"
-      : true;
-
     items.push({
       id: d.id,
       name: d.name,
@@ -484,11 +586,8 @@ export async function getMenu(
       prep_minutes: d.prepMinutes,
       eta_minutes: eta.etaMinutes,
       rating: d.rating,
-      safe_for_user: isVerifiedSafe,
-      declared_allergens_clear: true,
-      allergen_verification_status: safety.verification_status,
+      ...formatDishSafetyFields(d, user.allergens, options?.exclude_allergens ?? []),
       blocked_reasons: [] as string[],
-      food_safety: safety,
     });
   }
 
@@ -629,7 +728,7 @@ export async function suggestSubstitutions(
       prep_minutes: d.prepMinutes,
       eta_minutes: eta.etaMinutes,
       rating: d.rating,
-      food_safety: buildFoodSafetyProfile(d, user.allergens),
+      ...formatDishSafetyFields(d, user.allergens, input.exclude_allergens ?? []),
     });
   }
 
@@ -647,6 +746,10 @@ export async function suggestSubstitutions(
     prep_minutes: entry.prep_minutes,
     eta_minutes: entry.eta_minutes,
     rating: entry.rating,
+    safe_for_user: entry.safe_for_user,
+    declared_allergens_clear: entry.declared_allergens_clear,
+    allergen_verification_status: entry.allergen_verification_status,
+    allergy_warning: entry.allergy_warning,
     food_safety: entry.food_safety,
   }));
 
@@ -662,12 +765,157 @@ export async function suggestSubstitutions(
   };
 }
 
+export const ALLERGEN_ACK_TTL_MS = 15 * 60 * 1000;
+
+export function computeAllergensDigest(allergens: string[]): string {
+  const canonical = [...normalizeAllergenList(allergens)].sort();
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(canonical))
+    .digest("hex");
+}
+
+export function buildUnverifiedAllergyWarning(
+  dishName: string,
+  allergens: string[]
+): string {
+  const normalized = normalizeAllergenList(allergens);
+  return `"${dishName}" has unverified cross-contamination and ingredient records for your declared allergies (${normalized.join(", ")}). Kitchen cross-contact cannot be ruled out.`;
+}
+
+export async function getAllergenAckPreview(user: SafeUser, dishId: string) {
+  const db = getDb();
+  const [dish] = await db
+    .select()
+    .from(dishes)
+    .where(eq(dishes.id, dishId.trim()))
+    .limit(1);
+  if (!dish) {
+    throw new CommerceError("DISH_NOT_FOUND", `Dish "${dishId}" was not found.`, 404);
+  }
+  const [restaurant] = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, dish.restaurantId))
+    .limit(1);
+  if (!restaurant) {
+    throw new CommerceError(
+      "RESTAURANT_NOT_FOUND",
+      `Restaurant "${dish.restaurantId}" was not found.`,
+      404
+    );
+  }
+  assertDishCompliantForUser(user, dish);
+  const requiresAck = user.allergens.length > 0 && !dish.allergenVerifiedBy;
+  const warningSnapshot = requiresAck
+    ? buildUnverifiedAllergyWarning(dish.name, user.allergens)
+    : null;
+  return {
+    dish_id: dish.id,
+    dish_name: dish.name,
+    restaurant_id: restaurant.id,
+    restaurant_name: restaurant.name,
+    declared_allergens: normalizeAllergenList(user.allergens),
+    allergen_verified_by: dish.allergenVerifiedBy,
+    requires_acknowledgement: requiresAck,
+    warning_snapshot: warningSnapshot,
+  };
+}
+
+export async function acknowledgeUnverifiedAllergenRisk(
+  user: SafeUser,
+  dishId: string,
+  expectedWarning?: string
+) {
+  const preview = await getAllergenAckPreview(user, dishId);
+  const declared = preview.declared_allergens;
+  if (!preview.requires_acknowledgement || !preview.warning_snapshot) {
+    throw new CommerceError(
+      "ACKNOWLEDGEMENT_NOT_REQUIRED",
+      `No unverified allergen risk acknowledgement is needed for "${preview.dish_name}".`,
+      400
+    );
+  }
+  if (
+    typeof expectedWarning === "string" &&
+    expectedWarning.trim().length > 0 &&
+    expectedWarning.trim() !== preview.warning_snapshot
+  ) {
+    throw new CommerceError(
+      "ALLERGEN_WARNING_MISMATCH",
+      "The supplied warning text does not match the current allergen warning for this dish.",
+      400
+    );
+  }
+
+  const ackId = `ack_${crypto.randomBytes(12).toString("hex")}`;
+  const acknowledgedAt = new Date();
+  const expiresAt = new Date(acknowledgedAt.getTime() + ALLERGEN_ACK_TTL_MS);
+  const allergensDigest = computeAllergensDigest(declared);
+  const db = getDb();
+
+  await db.insert(allergenRiskAcknowledgements).values({
+    id: ackId,
+    userId: user.id,
+    dishId: preview.dish_id,
+    allergensDigest,
+    warningSnapshot: preview.warning_snapshot,
+    acknowledgedAt,
+    expiresAt,
+  });
+
+  return {
+    acknowledgement_id: ackId,
+    dish_id: preview.dish_id,
+    dish_name: preview.dish_name,
+    restaurant_name: preview.restaurant_name,
+    declared_allergens: declared,
+    warning_snapshot: preview.warning_snapshot,
+    acknowledged_at: acknowledgedAt.toISOString(),
+    expires_at: expiresAt.toISOString(),
+  };
+}
+
+export async function computeQuoteAllergyWarnings(
+  user: SafeUser,
+  items: QuoteItemSnapshot[]
+): Promise<{
+  cross_contamination_verified: boolean;
+  allergy_warnings: string[];
+}> {
+  if (user.allergens.length === 0 || items.length === 0) {
+    return { cross_contamination_verified: true, allergy_warnings: [] };
+  }
+  const db = getDb();
+  const dishIds = items.map((i) => i.dish_id);
+  const dishRows = await db
+    .select()
+    .from(dishes)
+    .where(inArray(dishes.id, dishIds));
+  const byId = new Map(dishRows.map((d) => [d.id, d]));
+
+  const warnings: string[] = [];
+  let allVerified = true;
+  for (const item of items) {
+    const row = byId.get(item.dish_id);
+    if (!row || !row.allergenVerifiedBy) {
+      allVerified = false;
+      warnings.push(buildUnverifiedAllergyWarning(item.name, user.allergens));
+    }
+  }
+  return {
+    cross_contamination_verified: allVerified,
+    allergy_warnings: warnings,
+  };
+}
+
 export interface AddToCartInput {
   dish_id: string;
   quantity?: number;
   mode?: "add" | "set";
   replace_dish_id?: string;
   clear_existing?: boolean;
+  acknowledgement_id?: string;
 }
 
 export async function addToCart(user: SafeUser, input: AddToCartInput) {
@@ -744,31 +992,79 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
     }
 
     assertRestaurantAcceptingOrders(restaurant);
+    assertDishCompliantForUser(user, dish);
 
-    const allergenConflicts = findAllergenConflicts(
-      user.allergens,
-      dish.allergens,
-      dish.mayContainAllergens,
-      dish.sharedEquipment,
-      dish.name,
-      dish.ingredientList
-    );
-    if (allergenConflicts.length > 0) {
-      throw new CommerceError(
-        "ALLERGEN_CONFLICT",
-        `Blocked "${dish.name}" because it contains or may contain user allergen(s): ${allergenConflicts.join(", ")}.`,
-        400,
-        { dish_id: dish.id, conflicts: allergenConflicts }
+    const existing = await tx
+      .select()
+      .from(cartItems)
+      .where(eq(cartItems.userId, user.id))
+      .for("update");
+
+    const existingDishItem = existing.find((item) => item.dishId === dish.id);
+    const isDecreasingExisting =
+      mode === "set" && existingDishItem !== undefined && quantity <= existingDishItem.quantity;
+
+    if (
+      user.allergens.length > 0 &&
+      !dish.allergenVerifiedBy &&
+      !isDecreasingExisting
+    ) {
+      const allergensDigest = computeAllergensDigest(user.allergens);
+      const expectedWarning = buildUnverifiedAllergyWarning(
+        dish.name,
+        user.allergens
       );
+      const ackConditions = [
+        eq(allergenRiskAcknowledgements.userId, user.id),
+        eq(allergenRiskAcknowledgements.dishId, dish.id),
+        eq(allergenRiskAcknowledgements.allergensDigest, allergensDigest),
+        gt(allergenRiskAcknowledgements.expiresAt, new Date()),
+      ];
+      if (input.acknowledgement_id?.trim()) {
+        ackConditions.push(
+          eq(allergenRiskAcknowledgements.id, input.acknowledgement_id.trim())
+        );
+      }
+      const [validAck] = await tx
+        .select()
+        .from(allergenRiskAcknowledgements)
+        .where(and(...ackConditions))
+        .orderBy(desc(allergenRiskAcknowledgements.acknowledgedAt))
+        .limit(1);
+
+      if (!validAck || validAck.warningSnapshot !== expectedWarning) {
+        throw new CommerceError(
+          "UNVERIFIED_CROSS_CONTACT_ACK_REQUIRED",
+          `${expectedWarning} Out-of-band human acknowledgement is required before adding it to your cart.`,
+          409,
+          {
+            dish_id: dish.id,
+            dish_name: dish.name,
+            restaurant_id: restaurant.id,
+            restaurant_name: restaurant.name,
+            declared_allergens: user.allergens,
+            warning_snapshot: expectedWarning,
+            ack_url: `/allergen-ack/${dish.id}`,
+            requires_acknowledgement: true,
+          }
+        );
+      }
     }
 
-    if (!isDietCompatible(user.diet, dish)) {
-      throw new CommerceError(
-        "DIET_VIOLATION",
-        `Blocked "${dish.name}" (${dish.vegType}, jain=${dish.jainFriendly}) because it violates user diet "${user.diet}".`,
-        400,
-        { dish_id: dish.id, user_diet: user.diet, veg_type: dish.vegType }
+    if (!input.clear_existing) {
+      const otherRestaurant = existing.find(
+        (item) =>
+          item.restaurantId !== restaurant.id &&
+          item.dishId !== input.replace_dish_id
       );
+      if (otherRestaurant) {
+        throw new CommerceError(
+          "MIXED_RESTAURANT_CART",
+          "Your cart contains items from another restaurant. Pass clear_existing=true to start a fresh cart from this restaurant.",
+          400,
+          { existing_restaurant_id: otherRestaurant.restaurantId }
+        );
+      }
     }
 
     // All validation passed before mutating existing cart items.
@@ -785,29 +1081,14 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
         );
     }
 
-    const existing = await tx
-      .select()
-      .from(cartItems)
-      .where(eq(cartItems.userId, user.id))
-      .for("update");
-
-    const otherRestaurant = existing.find(
-      (item) => item.restaurantId !== restaurant.id
-    );
-    if (otherRestaurant) {
-      throw new CommerceError(
-        "MIXED_RESTAURANT_CART",
-        "Your cart contains items from another restaurant. Pass clear_existing=true to start a fresh cart from this restaurant.",
-        400,
-        { existing_restaurant_id: otherRestaurant.restaurantId }
-      );
-    }
-
-    const existingDishItem = existing.find((item) => item.dishId === dish.id);
+    const currentDishItem =
+      input.clear_existing || input.replace_dish_id === dish.id
+        ? undefined
+        : existingDishItem;
     const nextQty =
       mode === "set"
         ? quantity
-        : (existingDishItem?.quantity ?? 0) + quantity;
+        : (currentDishItem?.quantity ?? 0) + quantity;
 
     if (nextQty > 50) {
       throw new CommerceError(
@@ -817,11 +1098,11 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
       );
     }
 
-    if (existingDishItem) {
+    if (currentDishItem) {
       await tx
         .update(cartItems)
         .set({ quantity: nextQty, updatedAt: new Date() })
-        .where(eq(cartItems.id, existingDishItem.id));
+        .where(eq(cartItems.id, currentDishItem.id));
     } else {
       await tx.insert(cartItems).values({
         id: crypto.randomUUID(),
@@ -838,7 +1119,15 @@ export async function addToCart(user: SafeUser, input: AddToCartInput) {
 
 export async function clearCart(user: SafeUser) {
   const db = getDb();
-  await db.delete(cartItems).where(eq(cartItems.userId, user.id));
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("update")
+      .limit(1);
+    await tx.delete(cartItems).where(eq(cartItems.userId, user.id));
+  });
   return viewCart(user);
 }
 
@@ -866,6 +1155,8 @@ export async function viewCart(user: SafeUser) {
       budget_policy: "advisory" as const,
       over_budget: false,
       budget_warning: null as string | null,
+      cross_contamination_verified: user.allergens.length === 0,
+      allergy_warnings: [] as string[],
       requires_high_value_confirm: false,
     };
   }
@@ -874,12 +1165,20 @@ export async function viewCart(user: SafeUser) {
   let subtotal = 0;
   let itemCount = 0;
   let maxPrep = 0;
+  const allergyWarnings: string[] = [];
+  let allVerifiedForAllergens = true;
 
   const items: QuoteItemSnapshot[] = rows.map(({ cartItem, dish }) => {
     const lineTotal = dish.price * cartItem.quantity;
     subtotal += lineTotal;
     itemCount += cartItem.quantity;
     if (dish.prepMinutes > maxPrep) maxPrep = dish.prepMinutes;
+    if (user.allergens.length > 0 && !dish.allergenVerifiedBy) {
+      allVerifiedForAllergens = false;
+      allergyWarnings.push(
+        `Warning: "${dish.name}" has unverified cross-contamination and ingredient data for your declared allergy (${user.allergens.join(", ")}).`
+      );
+    }
     return {
       dish_id: dish.id,
       name: dish.name,
@@ -920,30 +1219,79 @@ export async function viewCart(user: SafeUser) {
       fees.total_amount > user.budget
         ? `Cart total ₹${fees.total_amount} exceeds your advisory budget of ₹${user.budget}.`
         : null,
+    cross_contamination_verified:
+      user.allergens.length === 0 ? true : allVerifiedForAllergens,
+    allergy_warnings: allergyWarnings,
     requires_high_value_confirm: requiresHighValueConfirmation(
       fees.total_amount
     ),
   };
 }
 
-function computeCartHash(
-  items: { dish_id: string; quantity: number }[],
-  totalAmount: number,
-  deliveryAddress: string
-): string {
-  const canonical = items
-    .map((i) => `${i.dish_id}:${i.quantity}`)
-    .sort()
-    .join("|");
-  return crypto
-    .createHash("sha256")
-    .update(`${canonical}#${totalAmount}#${deliveryAddress.trim().toLowerCase()}`)
-    .digest("hex");
+export interface QuoteHashInput {
+  userId: string;
+  restaurantId: string;
+  city: string;
+  deliveryAddress: string;
+  diet: string;
+  allergens: string[];
+  items: {
+    dish_id: string;
+    quantity: number;
+    unit_price: number;
+    line_total: number;
+  }[];
+  fees: {
+    subtotal_amount: number;
+    delivery_fee: number;
+    platform_fee: number;
+    gst_amount: number;
+    discount_amount: number;
+    total_amount: number;
+  };
 }
 
-async function assertCartSafeForCheckout(user: SafeUser) {
-  const db = getDb();
-  const rows = await db
+/**
+ * Computes an immutable SHA-256 fingerprint over all identity, dietary, item,
+ * pricing, fee, and delivery fields bound to an order quote.
+ */
+export function computeOrderQuoteHash(input: QuoteHashInput): string {
+  const canonicalItems = input.items
+    .map((i) => ({
+      dish_id: i.dish_id,
+      quantity: i.quantity,
+      unit_price: i.unit_price,
+      line_total: i.line_total,
+    }))
+    .sort((a, b) => a.dish_id.localeCompare(b.dish_id));
+
+  const canonicalAllergens = [...normalizeAllergenList(input.allergens)].sort();
+
+  const payload = JSON.stringify({
+    user_id: input.userId,
+    restaurant_id: input.restaurantId,
+    city: input.city.trim().toLowerCase(),
+    delivery_address: input.deliveryAddress.trim().toLowerCase(),
+    diet: input.diet.trim().toLowerCase(),
+    allergens: canonicalAllergens,
+    items: canonicalItems,
+    fees: {
+      subtotal_amount: input.fees.subtotal_amount,
+      delivery_fee: input.fees.delivery_fee,
+      platform_fee: input.fees.platform_fee,
+      gst_amount: input.fees.gst_amount,
+      discount_amount: input.fees.discount_amount,
+      total_amount: input.fees.total_amount,
+    },
+  });
+
+  return crypto.createHash("sha256").update(payload).digest("hex");
+}
+
+type DbTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+
+async function computeLockedCartSnapshot(tx: DbTx, user: SafeUser) {
+  const rows = await tx
     .select({
       cartItem: cartItems,
       dish: dishes,
@@ -952,97 +1300,217 @@ async function assertCartSafeForCheckout(user: SafeUser) {
     .from(cartItems)
     .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
     .innerJoin(restaurants, eq(cartItems.restaurantId, restaurants.id))
-    .where(eq(cartItems.userId, user.id));
+    .where(eq(cartItems.userId, user.id))
+    .for("update", { of: cartItems });
 
   if (rows.length === 0) {
     throw new CommerceError("EMPTY_CART", "Your cart is empty.", 400);
   }
 
-    for (const { dish, restaurant } of rows) {
+  const rest = rows[0].restaurant;
+  let subtotal = 0;
+  let maxPrep = 0;
+  const allergyWarnings: string[] = [];
+  let allVerifiedForAllergens = true;
+
+  const items: QuoteItemSnapshot[] = rows.map(({ cartItem, dish, restaurant }) => {
     assertRestaurantAcceptingOrders(restaurant);
-    const conflicts = findAllergenConflicts(
-      user.allergens,
-      dish.allergens,
-      dish.mayContainAllergens,
-      dish.sharedEquipment,
-      dish.name,
-      dish.ingredientList
-    );
-    if (conflicts.length > 0) {
-      throw new CommerceError(
-        "ALLERGEN_CONFLICT",
-        `Cart item "${dish.name}" contains or may contain allergen(s): ${conflicts.join(", ")}.`,
-        400
+    assertDishCompliantForUser(user, dish);
+    if (user.allergens.length > 0 && !dish.allergenVerifiedBy) {
+      allVerifiedForAllergens = false;
+      allergyWarnings.push(
+        `Warning: "${dish.name}" has unverified cross-contamination and ingredient data for your declared allergy (${user.allergens.join(", ")}).`
       );
     }
-    if (!isDietCompatible(user.diet, dish)) {
-      throw new CommerceError(
-        "DIET_VIOLATION",
-        `Cart item "${dish.name}" violates your ${user.diet} diet.`,
-        400
-      );
-    }
-  }
+    const lineTotal = dish.price * cartItem.quantity;
+    subtotal += lineTotal;
+    if (dish.prepMinutes > maxPrep) maxPrep = dish.prepMinutes;
+    return {
+      dish_id: dish.id,
+      name: dish.name,
+      veg_type: dish.vegType,
+      jain_friendly: dish.jainFriendly,
+      spice_level: dish.spiceLevel,
+      allergens: dish.allergens,
+      unit_price: dish.price,
+      quantity: cartItem.quantity,
+      line_total: lineTotal,
+    };
+  });
+
+  const fees = calculateOrderFees(subtotal);
+  const eta = calculateEtaMinutes(maxPrep, user.lat, user.lng, rest.lat, rest.lng);
+  const cartHash = computeOrderQuoteHash({
+    userId: user.id,
+    restaurantId: rest.id,
+    city: user.city,
+    deliveryAddress: user.address,
+    diet: user.diet,
+    allergens: user.allergens,
+    items,
+    fees,
+  });
+
+  return { rest, items, fees, eta, cartHash, allergyWarnings, allVerifiedForAllergens };
 }
 
 export async function previewOrder(user: SafeUser) {
-  await assertCartSafeForCheckout(user);
-  const cart = await viewCart(user);
-  if (!cart.restaurant) {
-    throw new CommerceError("EMPTY_CART", "Your cart is empty.", 400);
-  }
-
   const db = getDb();
   const confirmationId = `conf_${crypto.randomBytes(12).toString("hex")}`;
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-  const cartHash = computeCartHash(
-    cart.items,
-    cart.total_amount,
-    user.address
-  );
-  const needsHighValue = requiresHighValueConfirmation(cart.total_amount);
 
-  await db.insert(orderPreviews).values({
-    id: confirmationId,
-    userId: user.id,
-    restaurantId: cart.restaurant.id,
-    restaurantName: cart.restaurant.name,
-    itemsSnapshot: cart.items,
-    deliveryAddress: user.address,
-    cartHash,
-    subtotalAmount: cart.subtotal_amount,
-    deliveryFee: cart.delivery_fee,
-    platformFee: cart.platform_fee,
-    gstAmount: cart.gst_amount,
-    discountAmount: cart.discount_amount,
-    totalAmount: cart.total_amount,
-    etaMinutes: cart.eta_minutes,
-    requiresHighValueConfirm: needsHighValue,
-    expiresAt,
+  return db.transaction(async (tx) => {
+    // Lock user + cart rows so quote creation cannot race concurrent cart mutations.
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("update")
+      .limit(1);
+
+    const {
+      rest,
+      items,
+      fees,
+      eta,
+      cartHash,
+      allergyWarnings,
+      allVerifiedForAllergens,
+    } = await computeLockedCartSnapshot(tx, user);
+    const needsHighValue = requiresHighValueConfirmation(fees.total_amount);
+
+    await tx.insert(orderPreviews).values({
+      id: confirmationId,
+      userId: user.id,
+      restaurantId: rest.id,
+      restaurantName: rest.name,
+      itemsSnapshot: items,
+      deliveryAddress: user.address,
+      cartHash,
+      subtotalAmount: fees.subtotal_amount,
+      deliveryFee: fees.delivery_fee,
+      platformFee: fees.platform_fee,
+      gstAmount: fees.gst_amount,
+      discountAmount: fees.discount_amount,
+      totalAmount: fees.total_amount,
+      etaMinutes: eta.etaMinutes,
+      requiresHighValueConfirm: needsHighValue,
+      expiresAt,
+    });
+
+    return {
+      confirmation_id: confirmationId,
+      approval_url: `/orders/approve/${confirmationId}`,
+      expires_at: expiresAt.toISOString(),
+      restaurant: {
+        id: rest.id,
+        name: rest.name,
+        city: rest.city,
+        is_open: rest.isOpen,
+      },
+      items,
+      ...fees,
+      eta_minutes: eta.etaMinutes,
+      delivery_address: user.address,
+      user_budget: user.budget,
+      budget_policy: "advisory" as const,
+      over_budget: fees.total_amount > user.budget,
+      budget_warning:
+        fees.total_amount > user.budget
+          ? `Order total ₹${fees.total_amount} exceeds your advisory budget of ₹${user.budget}.`
+          : null,
+      cross_contamination_verified:
+        user.allergens.length === 0 ? true : allVerifiedForAllergens,
+      allergy_warnings: allergyWarnings,
+      requires_high_value_confirm: needsHighValue,
+      high_value_notice: needsHighValue
+        ? `Order total ₹${fees.total_amount} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Confirm the quote via confirm_order_quote and record separate high-value approval via approve_high_value_quote before placing this order.`
+        : null,
+    };
   });
+}
 
-  return {
-    confirmation_id: confirmationId,
-    expires_at: expiresAt.toISOString(),
-    restaurant: cart.restaurant,
-    items: cart.items,
-    subtotal_amount: cart.subtotal_amount,
-    delivery_fee: cart.delivery_fee,
-    platform_fee: cart.platform_fee,
-    gst_amount: cart.gst_amount,
-    discount_amount: cart.discount_amount,
-    total_amount: cart.total_amount,
-    eta_minutes: cart.eta_minutes,
-    delivery_address: user.address,
-    user_budget: user.budget,
-    budget_policy: "advisory" as const,
-    over_budget: cart.over_budget,
-    budget_warning: cart.budget_warning,
-    requires_high_value_confirm: needsHighValue,
-    high_value_notice: needsHighValue
-      ? `Order total ₹${cart.total_amount} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Server-verified approval (approve_high_value_quote) is required before placing this order.`
-      : null,
-  };
+export async function confirmOrderQuote(
+  user: SafeUser,
+  confirmationId: string,
+  expectedTotal: number
+) {
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    const [quote] = await tx
+      .select()
+      .from(orderPreviews)
+      .where(
+        and(
+          eq(orderPreviews.id, confirmationId.trim()),
+          eq(orderPreviews.userId, user.id)
+        )
+      )
+      .for("update")
+      .limit(1);
+
+    if (!quote) {
+      throw new CommerceError(
+        "INVALID_CONFIRMATION_ID",
+        "Quote confirmation ID is invalid or belongs to another user.",
+        404
+      );
+    }
+    if (quote.used) {
+      throw new CommerceError(
+        "CONFIRMATION_ALREADY_USED",
+        "This quote has already been used.",
+        400
+      );
+    }
+    if (quote.expiresAt.getTime() <= Date.now()) {
+      throw new CommerceError(
+        "CONFIRMATION_EXPIRED",
+        "This quote has expired. Call preview_order again.",
+        400
+      );
+    }
+    if (
+      quote.deliveryAddress.trim().toLowerCase() !==
+      user.address.trim().toLowerCase()
+    ) {
+      throw new CommerceError(
+        "ADDRESS_CHANGED",
+        "Delivery address changed after preview_order. Call preview_order again.",
+        400
+      );
+    }
+    if (quote.totalAmount !== Math.round(expectedTotal)) {
+      throw new CommerceError(
+        "QUOTE_AMOUNT_MISMATCH",
+        `Expected total ₹${expectedTotal} does not match quote payable total ₹${quote.totalAmount}.`,
+        400,
+        { quote_total: quote.totalAmount }
+      );
+    }
+
+    const live = await computeLockedCartSnapshot(tx, user);
+    if (live.cartHash !== quote.cartHash) {
+      throw new CommerceError(
+        "CART_CHANGED",
+        "Cart, pricing, address, or profile safety settings changed since preview_order. Call preview_order again.",
+        400
+      );
+    }
+
+    const confirmedAt = new Date();
+    await tx
+      .update(orderPreviews)
+      .set({ userConfirmedAt: quote.userConfirmedAt ?? confirmedAt })
+      .where(eq(orderPreviews.id, quote.id));
+
+    return {
+      confirmation_id: quote.id,
+      confirmed_amount: quote.totalAmount,
+      confirmed_at: (quote.userConfirmedAt ?? confirmedAt).toISOString(),
+      requires_high_value_confirm: quote.requiresHighValueConfirm,
+    };
+  });
 }
 
 export async function approveHighValueQuote(
@@ -1051,86 +1519,98 @@ export async function approveHighValueQuote(
   expectedTotal: number
 ) {
   const db = getDb();
-  const [quote] = await db
-    .select()
-    .from(orderPreviews)
-    .where(
-      and(
-        eq(orderPreviews.id, confirmationId.trim()),
-        eq(orderPreviews.userId, user.id)
+  return db.transaction(async (tx) => {
+    const [quote] = await tx
+      .select()
+      .from(orderPreviews)
+      .where(
+        and(
+          eq(orderPreviews.id, confirmationId.trim()),
+          eq(orderPreviews.userId, user.id)
+        )
       )
-    )
-    .limit(1);
+      .for("update")
+      .limit(1);
 
-  if (!quote) {
-    throw new CommerceError(
-      "INVALID_CONFIRMATION_ID",
-      "Quote confirmation ID is invalid or belongs to another user.",
-      404
-    );
-  }
-  if (quote.used) {
-    throw new CommerceError(
-      "CONFIRMATION_ALREADY_USED",
-      "This quote has already been used.",
-      400
-    );
-  }
-  if (quote.expiresAt.getTime() <= Date.now()) {
-    throw new CommerceError(
-      "CONFIRMATION_EXPIRED",
-      "This quote has expired. Call preview_order again.",
-      400
-    );
-  }
-  if (quote.totalAmount <= HIGH_VALUE_THRESHOLD_INR) {
-    throw new CommerceError(
-      "HIGH_VALUE_NOT_REQUIRED",
-      `Quote total ₹${quote.totalAmount} does not exceed ₹${HIGH_VALUE_THRESHOLD_INR}.`,
-      400
-    );
-  }
-  if (quote.totalAmount !== Math.round(expectedTotal)) {
-    throw new CommerceError(
-      "QUOTE_AMOUNT_MISMATCH",
-      `Expected total ₹${expectedTotal} does not match quote payable total ₹${quote.totalAmount}.`,
-      400,
-      { quote_total: quote.totalAmount }
-    );
-  }
+    if (!quote) {
+      throw new CommerceError(
+        "INVALID_CONFIRMATION_ID",
+        "Quote confirmation ID is invalid or belongs to another user.",
+        404
+      );
+    }
+    if (quote.used) {
+      throw new CommerceError(
+        "CONFIRMATION_ALREADY_USED",
+        "This quote has already been used.",
+        400
+      );
+    }
+    if (quote.expiresAt.getTime() <= Date.now()) {
+      throw new CommerceError(
+        "CONFIRMATION_EXPIRED",
+        "This quote has expired. Call preview_order again.",
+        400
+      );
+    }
+    if (
+      quote.deliveryAddress.trim().toLowerCase() !==
+      user.address.trim().toLowerCase()
+    ) {
+      throw new CommerceError(
+        "ADDRESS_CHANGED",
+        "Delivery address changed after preview_order. Call preview_order again.",
+        400
+      );
+    }
+    if (quote.totalAmount <= HIGH_VALUE_THRESHOLD_INR) {
+      throw new CommerceError(
+        "HIGH_VALUE_NOT_REQUIRED",
+        `Quote total ₹${quote.totalAmount} does not exceed ₹${HIGH_VALUE_THRESHOLD_INR}.`,
+        400
+      );
+    }
+    if (!quote.userConfirmedAt) {
+      throw new CommerceError(
+        "QUOTE_CONFIRMATION_REQUIRED",
+        "Explicit post-preview confirmation via confirm_order_quote is required before high-value approval.",
+        400,
+        { confirmation_id: quote.id }
+      );
+    }
+    if (quote.totalAmount !== Math.round(expectedTotal)) {
+      throw new CommerceError(
+        "QUOTE_AMOUNT_MISMATCH",
+        `Expected total ₹${expectedTotal} does not match quote payable total ₹${quote.totalAmount}.`,
+        400,
+        { quote_total: quote.totalAmount }
+      );
+    }
 
-  const approvedAt = new Date();
-  await db
-    .update(orderPreviews)
-    .set({
-      highValueApprovedAt: approvedAt,
-      highValueApprovedAmount: quote.totalAmount,
-      userConfirmedAt: quote.userConfirmedAt ?? approvedAt,
-    })
-    .where(eq(orderPreviews.id, quote.id));
+    const live = await computeLockedCartSnapshot(tx, user);
+    if (live.cartHash !== quote.cartHash) {
+      throw new CommerceError(
+        "CART_CHANGED",
+        "Cart, pricing, address, or profile safety settings changed since preview_order. Call preview_order again.",
+        400
+      );
+    }
 
-  return {
-    confirmation_id: quote.id,
-    approved_amount: quote.totalAmount,
-    approved_at: approvedAt.toISOString(),
-  };
-}
+    const approvedAt = new Date();
+    await tx
+      .update(orderPreviews)
+      .set({
+        highValueApprovedAt: approvedAt,
+        highValueApprovedAmount: quote.totalAmount,
+      })
+      .where(eq(orderPreviews.id, quote.id));
 
-export async function recordOrderQuoteConsent(
-  userId: string,
-  confirmationId: string
-): Promise<void> {
-  const db = getDb();
-  await db
-    .update(orderPreviews)
-    .set({ userConfirmedAt: new Date() })
-    .where(
-      and(
-        eq(orderPreviews.id, confirmationId.trim()),
-        eq(orderPreviews.userId, userId),
-        eq(orderPreviews.used, false)
-      )
-    );
+    return {
+      confirmation_id: quote.id,
+      approved_amount: quote.totalAmount,
+      approved_at: approvedAt.toISOString(),
+    };
+  });
 }
 
 export async function placeOrder(
@@ -1205,22 +1685,25 @@ export async function placeOrder(
     }
 
     if (
-      input.require_user_consent &&
-      (!preview.userConfirmedAt ||
-        preview.userConfirmedAt.getTime() < preview.createdAt.getTime())
+      !preview.userConfirmedAt ||
+      preview.userConfirmedAt.getTime() < preview.createdAt.getTime()
     ) {
       throw new CommerceError(
         "USER_CONSENT_REQUIRED",
-        "Explicit user approval received after preview_order is required before placing this order.",
+        "Explicit post-preview confirmation (confirm_order_quote) is required before placing this order.",
         400,
-        { confirmation_id: preview.id }
+        { confirmation_id: preview.id, total_amount: preview.totalAmount }
       );
     }
 
-    if (preview.requiresHighValueConfirm && !preview.highValueApprovedAt) {
+    if (
+      preview.requiresHighValueConfirm &&
+      (!preview.highValueApprovedAt ||
+        preview.highValueApprovedAmount !== preview.totalAmount)
+    ) {
       throw new CommerceError(
         "HIGH_VALUE_APPROVAL_REQUIRED",
-        `Order total ₹${preview.totalAmount} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Server-verified consent is required via approve_high_value_quote before placing this order.`,
+        `Order total ₹${preview.totalAmount} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Server-verified approval via approve_high_value_quote matching ₹${preview.totalAmount} is required before placing this order.`,
         400,
         {
           confirmation_id: preview.id,
@@ -1231,78 +1714,19 @@ export async function placeOrder(
     }
 
     // Re-read & lock cart rows inside the same transaction.
-    const cartRows = await tx
-      .select({
-        cartItem: cartItems,
-        dish: dishes,
-        restaurant: restaurants,
-      })
-      .from(cartItems)
-      .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
-      .innerJoin(restaurants, eq(cartItems.restaurantId, restaurants.id))
-      .where(eq(cartItems.userId, user.id))
-      .for("update", { of: cartItems });
-
-    if (cartRows.length === 0) {
-      throw new CommerceError("EMPTY_CART", "Your cart is empty.", 400);
-    }
-
-    let subtotal = 0;
-    const liveItems: QuoteItemSnapshot[] = [];
-    for (const { cartItem, dish, restaurant } of cartRows) {
-      assertRestaurantAcceptingOrders(restaurant);
-      const conflicts = findAllergenConflicts(
-        user.allergens,
-        dish.allergens,
-        dish.mayContainAllergens,
-        dish.sharedEquipment,
-        dish.name,
-        dish.ingredientList
-      );
-      if (conflicts.length > 0) {
-        throw new CommerceError(
-          "ALLERGEN_CONFLICT",
-          `Cart item "${dish.name}" contains or may contain allergen(s): ${conflicts.join(", ")}.`,
-          400
-        );
-      }
-      if (!isDietCompatible(user.diet, dish)) {
-        throw new CommerceError(
-          "DIET_VIOLATION",
-          `Cart item "${dish.name}" violates your ${user.diet} diet.`,
-          400
-        );
-      }
-      const lineTotal = dish.price * cartItem.quantity;
-      subtotal += lineTotal;
-      liveItems.push({
-        dish_id: dish.id,
-        name: dish.name,
-        veg_type: dish.vegType,
-        jain_friendly: dish.jainFriendly,
-        spice_level: dish.spiceLevel,
-        allergens: dish.allergens,
-        unit_price: dish.price,
-        quantity: cartItem.quantity,
-        line_total: lineTotal,
-      });
-    }
-
-    const fees = calculateOrderFees(subtotal);
-    const liveHash = computeCartHash(
-      liveItems,
-      fees.total_amount,
-      user.address
-    );
+    const {
+      rest,
+      items: liveItems,
+      fees,
+      cartHash: liveHash,
+    } = await computeLockedCartSnapshot(tx, user);
     if (liveHash !== preview.cartHash) {
       throw new CommerceError(
         "CART_CHANGED",
-        "Cart changed since preview_order was called. Call preview_order again.",
+        "Cart, pricing, address, or profile safety settings changed since preview_order was called. Call preview_order again.",
         400
       );
     }
-
-    const rest = cartRows[0].restaurant;
 
     await tx.insert(orders).values({
       id: orderId,
