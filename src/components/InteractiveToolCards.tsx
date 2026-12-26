@@ -11,7 +11,6 @@ import {
   Minus,
   Plus,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Star,
   Store,
@@ -317,25 +316,19 @@ export function InteractiveToolCards({
                       setOpenSafetyIds((p) => ({ ...p, [dish.id]: !p[dish.id] }))
                     }
                     className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border transition-colors ${
-                      vStatus === "VERIFIED"
-                        ? "bg-[#EAF3EF] text-[#1B4D3E] border-[#C8DDD4]"
-                        : vStatus === "MAY_CONTAIN_RISK"
-                          ? "bg-rose-50 text-rose-700 border-rose-200"
-                          : "bg-[#FAF6F0] text-[#57534E] border-[#EADFD0] hover:bg-[#F5EDE1]"
+                      vStatus === "MAY_CONTAIN_RISK"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : "bg-[#FAF6F0] text-[#57534E] border-[#EADFD0] hover:bg-[#F5EDE1]"
                     }`}
                   >
-                    {vStatus === "VERIFIED" ? (
-                      <ShieldCheck className="h-3 w-3" />
-                    ) : vStatus === "MAY_CONTAIN_RISK" ? (
+                    {vStatus === "MAY_CONTAIN_RISK" ? (
                       <ShieldAlert className="h-3 w-3" />
                     ) : (
                       <Info className="h-3 w-3" />
                     )}
-                    {vStatus === "VERIFIED"
-                      ? "Verified"
-                      : vStatus === "MAY_CONTAIN_RISK"
-                        ? "Cross-Contact Risk"
-                        : "Safety (Unverified)"}
+                    {vStatus === "MAY_CONTAIN_RISK"
+                      ? "Cross-Contact Risk"
+                      : "Allergen Info"}
                   </button>
                 )}
               </div>
@@ -455,8 +448,10 @@ export function InteractiveToolCards({
               </span>
               <span>
                 <strong className="text-[#1C1917]">Verification:</strong>{" "}
-                {dish.food_safety.allergen_verified_by ||
-                  "Unverified (demo dataset)"}
+                {dish.food_safety.allergen_verified_by &&
+                dish.food_safety.allergen_verified_by !== "Twiggy Partner Registry"
+                  ? dish.food_safety.allergen_verified_by
+                  : "Unverified (demo dataset)"}
               </span>
             </div>
             <p className="text-[10.5px] text-[#6B635B] leading-relaxed">
@@ -750,7 +745,7 @@ export function InteractiveToolCards({
                       Order Preview • {preview.restaurant?.name}
                     </div>
                     <div className="text-[10.5px] text-[#1B4D3E] font-medium">
-                      Verified against your diet &amp; allergen guardrails
+                      Filtered by your diet &amp; declared allergens
                     </div>
                   </div>
                 </div>

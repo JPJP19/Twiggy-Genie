@@ -667,13 +667,13 @@ export function CartSidebar({
                   onClick={handlePreview}
                   className="w-full rounded-xl bg-[#1B4D3E] py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#153D31] disabled:opacity-50 transition-colors"
                 >
-                  Preview Order &amp; Verify Safety
+                  Preview Order
                 </button>
               ) : (
                 <div className="space-y-2.5 border-t border-[#EADFD0] pt-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4D3E]">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Order summary verified — ready to place</span>
+                    <span>Order preview ready — confirm to place</span>
                   </div>
 
                   {cart.requires_high_value_confirm && (

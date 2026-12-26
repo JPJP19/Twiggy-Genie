@@ -21,7 +21,7 @@ const TOOL_LABELS: Record<string, string> = {
   suggest_substitutions: "Found safe alternatives",
   add_to_cart: "Updated cart",
   view_cart: "Checked cart totals",
-  preview_order: "Verified quote & guardrails",
+  preview_order: "Generated order preview",
   approve_high_value_quote: "Recorded >₹2,000 consent",
   place_order: "Placed order",
   track_order: "Checked order status",
